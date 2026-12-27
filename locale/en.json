@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "Golden Courtyard Forge",
+    "description": "A DSH plugin built around the Character Material Extraction Workbench Pro: detects organized / unorganized datasets and auto-organizes the latter, cleans and parses corpus text, runs customizable four-block LLM extraction (character info / original dialogue language patterns / backstory / character depth design) with version compare & restore, and exports plain-text MD, SillyTavern lorebook JSON, character card V2 JSON, full data and evidence lists. Opens on its own local web port (also embedded in the sidebar) and exposes an agent tool of the same name.",
+    "detail": "docs/DETAIL.md"
+  },
+  "panel": {
+    "label": "Golden Courtyard Forge"
+  }
+}

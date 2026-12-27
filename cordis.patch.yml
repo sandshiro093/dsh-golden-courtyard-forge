@@ -1,0 +1,9 @@
+# 黄金庭院工坊（dsh-golden-courtyard-forge）默认配置。
+# workspaceDir 留空：运行时自动选择 DSH 工作区（优先包含 char_info.md / dataset 的工作区，
+# 否则取当前工作区）；也可以在自己的 DSH profile 的 cordis.patch.yml 里，
+# 对 id: golden-courtyard-forge 覆盖 config.workspaceDir 指定固定工作区。
+# 数据（语料库 / 结果 / 运行记录 / 导出）保存在 <workspaceDir>/courtyard_forge/ 下。
+- insert:
+    - id: golden-courtyard-forge
+      name: 'dsh-golden-courtyard-forge'
+      config: {}

@@ -1,0 +1,143 @@
+# 黄金庭院工坊 · 详细说明
+
+> DSH 本地插件 `dsh-golden-courtyard-forge`。以《角色资料提炼工作台_Pro》的提炼框架为核心，改成「DSH 宿主进程里的提炼引擎 + 浏览器工作台」结构。
+
+## 它是什么
+
+黄金庭院工坊把一份角色资料数据集（爱莉希雅 / 《崩坏3》官方文本）变成可用的角色扮演素材：
+
+1. **数据集识别两种模式**（`detectMode`，界面顶部滑动开关切换）：
+   - `loose` 散装目录（默认，开关左侧）：不用整理——把 json / txt / md / jsonl / csv / html … 直接丢进一个文件夹，递归读取整个目录（含所有子文件夹）里的文本文件即可导入；界面列出「目录内的所有文件」。根目录 `README.md` 视为说明，不进入语料。
+   - `structured` 规范目录（开关右侧）：识别按《数据集整理说明.md》整理的目录——根目录下 `01_对话` / `02_设定` / `03_其他`（最多三个分类文件夹，可省略其中空的）+ `README.md`；兼容旧版编号目录（`01_game_dialogue` … `07_youtube_official_jp`）与 `.courtyard-forge/manifest.json`。随手起的文件夹名（如「b站视频」）不算结构证据。不符合时 `organize` 会把文本文件**复制**归类到 `courtyard_forge/organized/01_对话|02_设定|03_其他/`（含生成的 README.md 与 `.courtyard-forge/manifest.json`），**原始目录一个字节都不动**。
+   - 整理说明全文由 `datasetSpecMarkdown()` 生成：`GET /api/spec`（JSON）、`GET /api/spec.md`（Markdown）、界面「下载 / 复制 / 新标签打开」、工具 `action="spec"`；工作区根目录另存了一份 `数据集整理说明.md`。整理只是按文件名/目录名粗分类，数据清洗留给下一步。
+2. **清洗与分块**（沿用 Pro 的清洗规则）：去代码块围栏、脚本样式、注释、行内代码、重复片段、过短片段、纯数字、排除键名；按证据编号 `SRC-00001` 归并重复片段，保留来源。按「分块大小 + 重叠」切分证据块。
+3. **四区块提炼**（可在 UI 中自由开关 / 编辑 / 增删 / 导入 Markdown 模板）：
+   - `profile` 角色信息提炼 —— 身份、外貌、能力资源、性格行为、喜好语言习惯、来源/置信度/证据类型。
+   - `dialogue` 原作对话语言模式 —— 场景×情绪×对象采样、样本质量评分、语言规范、语言深度指导、最终总结（如何说像 {{char}}、为什么不会说哪些话）。
+   - `story` 背景故事提取 —— 核心身份→人生事件→外显表现→动机信念→三观→关系→本场剧情，尽量保留原文。
+   - `depth` 角色深度设计 —— 情景聚类→外显表现→内隐逻辑→表现张力→互动逻辑→边界反例→可执行指导。
+4. **长语料分层归并**：同一区块先对每个分块分别提炼（≤ `maxTokens`），再对多份部分结果逐层归并（过长的部分结果会再切段归并），最后做一次**审计补漏（audit pass）**输出该区块的完整 Markdown。中间部分结果作为证据供下一步使用。
+5. **质量审核（终审）**：由设置项 `auditPass` 控制。开启后在每个区块归并完成后追加一次审计补漏；失败时保留修订前结果并继续。
+6. **导出**（⑥ 导出页用「导出格式」下拉选择：全部格式 / 四个分区 Markdown / 世界书 / 角色卡 / 全量数据 / 证据清单；并可选导出文件夹）：
+   - `md` 纯文本 Markdown：**四个分区各存成一份独立 `.md`** —— `01_<分区标题>_<名称>.md` … `04_<分区标题>_<名称>.md`（四段之间不再合并；`renderSectionMd` 生成，文件名取区块标题前 30 字）。（v1.5.0 起）
+   - `worldbook` SillyTavern 世界书 JSON（`entries` 对象，含 Pro 的 43 个字段：key/keysecondary/comment/content/constant/selective/selectiveLogic/addMemo/order/position/disable/recursion 系列/probability/depth/role/outletName…，注入位置 0–7、深度、角色、顺序、主关键词、Outlet 可配）
+   - `card` SillyTavern 角色卡 JSON（`spec: chara_card_v2`, `data.character_book.entries` 带 `keys/secondary_keys/comment/content/constant/selective/insertion_order/enabled/position` 并保留 Pro 注入细节于 `extensions`）
+   - `full` 全量数据 JSON（预处理信息、清洗选项、版本数量、世界书选项、所有区块的指令/要点/内容）
+   - `evidence` 证据清单 JSON（来源文件、清洗统计、逐条 `{id, source, also_found_in, text}`）
+7. **版本历史**：每次模型重新提炼或手动保存前，旧文本自动进历史；支持逐行 diff、恢复、手动快照、清空（清空前自动快照）。
+   - **文件预览浮层窗口（v1.5.1）**：⑥ 导出页的历史导出记录里点文件行「预览」→ `openPreviewWin(dir, file)` 在 `#pvLayer` 新建独立 `.pvWin` 窗口（fixed 定位、居中、连续打开按 `(n%6)*26px` 偏移、z-index 递增），各自 `GET /api/output?dir=&file=` 并 `textContent` 填充；标题栏可拖动（`left/top` 限制在视口内，双击复位居中）；按 Esc 或在最后一个窗口点「✕」关闭。预览上限 200,000 字符；「复制全文」「下载」作用于完整文件。
+8. **两种打开方式**：
+   - DSH 侧栏面板「黄金庭院工坊」：`iframe` 嵌入独立端口的完整工作台，带「↗ 在浏览器中打开」。
+   - 浏览器直接访问独立端口（默认 `http://127.0.0.1:38920/`，被占用时自动递增）。
+   - 另有 DSH 前缀路由 `http://127.0.0.1:<DSH端口>/dsh-golden-courtyard-forge/`（需要 DSH 自己的登录态，未登录访问返回 403 JSON）。
+
+## 文件结构
+
+```
+dsh-golden-courtyard-forge/
+  index.js                 Host 入口：export { name, inject, apply, createEngine }
+  client.js                DSH 客户端：注册 main 面板 + 侧栏「黄金庭院工坊」
+  app/index.html|app.css|app.js   完整网页工作台（纯原生，无构建）
+  lib/engine.js            引擎：状态、语料、API、HTTP 服务、任务调度、导出
+  lib/pro.js               从 Pro 移植的清洗 / 解析 / 分块 / 提示词与四区块定义
+  lib/scan.js              数据集识别与整理（detectDataset / organizeDataset）
+  lib/llm.js               ctx.llm 模型目录与流式调用、JSON 容错解析
+  lib/util.js              小工具（TEXT_EXT、walkFiles、writeJson…）
+  locale/zh.json|en.json   插件标题与侧栏文案
+  icon.svg                 侧栏图标
+  cordis.patch.yml         配置：workspaceDir
+  docs/DETAIL.md           本文件
+  README.md                快速上手
+```
+
+## 运行数据位置
+
+引擎把数据放在 `<workspaceDir>/courtyard_forge/`（`workspaceDir` 来自 `cordis.patch.yml`）：
+
+| 路径 | 内容 |
+| --- | --- |
+| `organized/` | 整理成规范目录的副本（`01_对话` / `02_设定` / `03_其他` + `README.md` + `.courtyard-forge/manifest.json`） |
+| `corpus/` + `corpus_manifest.json` | 导入的语料库（每个文件一份文本副本） |
+| `state.json` | 设置（数据集目录、区块、清洗选项、导出选项、模型选择、端口…） |
+| `results.json` | 各区块当前结果 + 版本历史 + 运行历史 |
+| `runs/<runId>/` | 每次提炼的 `status.json`、`meta.json`、各区块中间 Markdown |
+| `exports/<runId>/` | 该次导出的所有文件与 `manifest.json`（手动导出用 `manual-YYYYMMDD-HHMMSS`） |
+
+## HTTP API（工作台使用；POST 需要头 `x-courtyard-forge: 1` 且同源）
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/api/ping` | 存活与版本文案 |
+| GET | `/api/state` | 全量视图：`detectMode`、`detectModes`、`spec`（整理说明全文）、检测结果（含 `detection.fileList`、`kind`、`ready`）、摘要、设置、区块、默认值、统计、chunks、results/versions、runHistory、job、webUrl、**exportHistory**（全部历史导出记录，v1.4.0） |
+| GET | `/api/spec` · `/api/spec.md` | 「数据集整理说明.md」全文（JSON `{filename,markdown}` / 纯 Markdown） |
+| GET | `/api/models?force=1` | 模型目录（`ctx.llm`） |
+| GET | `/api/output?run=&file=` 或 `?dir=&file=` | 按导出清单读取文件内容（默认目录按 `runId` 找 `exports/<runId>/`；自定义目录传 `dir`，只允许已登记在历史导出记录里的目录） |
+| GET | `/api/exports` | 历史导出记录：`{ok, exportsRoot, exportHistory}`；`exportHistory` 为 `exports/` 下所有带 `manifest.json` 的目录以及自定义目录导出的目录（每条含 `id`（目录路径）、`runId/generatedAt/exportName/formats/files[{file,title,kind,bytes,chars,exists}]/totalBytes/worldbookEntries/counts/outDir/manifestPath/kindLabel/route/custom/missingFiles`，按时间倒序，同一 `id` 去重取最新） |
+| GET | `/api/fs?path=` | 文件夹浏览器：列出某目录（默认 `exportsRoot`）的子目录；返回 `{ok, path, dirs:[{name,path}], roots}`（`roots` 为盘符） |
+| GET | `/api/version?id=&index=` | 读取某区块历史版本内容 |
+| POST | `/api/config` | 保存设置 / 区块 / 清洗选项 / 重置区块；也可 `{dir, detectMode:'loose'\|'structured'}` 切换目录与识别模式 |
+| POST | `/api/scan` `{dir, mode?}` | 识别某个目录（不改状态）；`mode` 缺省用当前 `detectMode` |
+| POST | `/api/organize` `{dir, mode?}` | 整理成规范目录（复制，不动原文件）；成功后可自动把状态切到 `structured` 并指向整理后的目录 |
+| POST | `/api/import` `{dir, mode?,autoOrganize}` | 将目录导入语料库：散装目录直接导入；规范目录未整理时先自动整理（`autoOrganize:false` 则报错） |
+| POST | `/api/ingest` `{files:[{name,raw}]}` | 直接上传文本到语料库 |
+| POST | `/api/corpus/clear` | 清空语料库 |
+| POST | `/api/extract` `{confirm?}` | 启动提炼（分块全量模式；语料很大时首次会返回 `needConfirm`） |
+| POST | `/api/fast` `{blocks?,provider?,model?,confirm?,targetChar?}` | 取样提取（极速，原「极速直读」）：每区块 1 次调用，`story` 整本直读、`dialogue/depth/profile` 分层抽样 |
+| POST | `/api/volume` `{blocks?,provider?,model?,confirm?,targetChar?}` | 分卷全读（推荐 · 默认，v1.6.0）：`dataset/01_game_dialogue_md` 的 605 场对话按篇切卷（每卷 ≤ 4.8 万字符，共 20 卷）→ 每卷逐场写引用 `[场景 Sxxxx]` 的笔记 → 核对逐场笔记覆盖率 → 对未被引用的场次做漏读补读（最多 4 轮 / 最多 35% 场次）→ 全部笔记 1 次归并成稿 → 统计成稿引用覆盖率。需要数据集目录中有 `01_game_dialogue_md/`。首次调用时若按 `blocks × (卷数 + 1)` 预计超过 24 次需传 `confirm:true`。只传 `blocks` 可只跑指定区块（即使已有结果）；不传则跳过已有结果的启用区块 |
+| POST | `/api/cancel` | 停止当前任务（当前模型调用结束后生效，已完成的区块保留） |
+| POST | `/api/result` `{id,action:'save'\|'snapshot'\|'restore'\|'clear',text?,index?,reason?}` | 结果编辑 / 版本 |
+| POST | `/api/export` `{formats?, outDir?}` | 按所选格式导出（`formats` 可传 `all` 或五格式数组/逗号串；缺省沿用 `state.exportFormats`；无 runId 时自动建手动批次）。`outDir` 给出且非空 → 直接导出到该文件夹（绝对或相对工作区；会创建目录）；空字符串 → 默认 `exports/<runId>/`；省略 → 沿用 `state.settings.exportDir` |
+| POST | `/api/mkdir` `{parent, name}` | 在 `parent` 下新建文件夹 `name`（只允许单层名字、拒绝 `..` / 分隔符），返回 `{ok, path}` |
+| POST | `/api/reveal` `{runId?}` 或 `{dir?}` | 在系统文件管理器中打开导出目录；`runId` 为空或 `*` 打开 `exports/` 总目录；`dir` 为历史记录中登记的自定义目录路径。只允许已登记（存在 `manifest.json`）的目录 |
+
+安全：独立端口只监听 `127.0.0.1`；会校验 `Host`（仅 loopback）与 `Origin`（无 Origin 或同源 / loopback 放行）；所有 POST 必须带 `x-courtyard-forge` 头，避免浏览器跨站表单误触发。DSH 前缀路由走 DSH 自身鉴权。
+
+## Agent 工具
+
+`courtyard_forge`（Host 注册，供 agent 调用）：
+
+```json
+{ "action": "status | scan | organize | import | extract | fast | volume | export | cancel | models | clear-corpus | spec | set-mode",
+  "mode": "可选：loose（散装目录）| structured（规范目录）；给出时同时切换当前识别模式",
+  "dir": "可选，相对 workspaceDir 或绝对路径",
+  "formats": ["md","worldbook","card","full","evidence"]（或 "all"；md = 4 份分区独立文件）,
+  "outDir": "可选：导出到该文件夹（空字符串 = 默认 exports/<runId>/）",
+  "blocks": ["profile","dialogue","story","depth"],
+  "model": "可选（模型 id）", "provider": "可选", "confirm": false }
+```
+
+用 `workspaceDir` 定位默认工作区；`status` 返回摘要、设置、chunk 数、job、最近导出等。`spec` 返回整理说明全文（可直接发给别人或其他模型照着整理）；`set-mode` 切换识别模式并重新识别。`extract` = 分块全量（不推荐，成千上万次调用）；`fast` = 取样提取（极速，每区块 1 次）；`volume` = 分卷全读（推荐，每区块 20 卷 + 1 次归并）。运行页默认方式存于 `state.settings.runMode`（`volume` / `fast` / `extract`）。
+
+## 配置项（`cordis.patch.yml`）
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `workspaceDir` | 空（自动探测 DSH 工作区） | 数据根；`dataset` 默认取它的 `dataset/` 子目录。自动探测优先级：显式配置的有效路径 > 已有 `courtyard_forge/state.json` 的已用工作区 > 放着 `char_info.md` / `dataset` 的工作区 > 列出的第一个工作区；可在 DSH profile 的 `cordis.patch.yml` 里按 `id: golden-courtyard-forge` 覆盖 |
+| `port` | 38920 | 独立端口起始值，被占用则递增（也可在 state 中改） |
+
+## 数据目录与隐私
+
+- 所有模型调用通过 DSH 自己的 `ctx.llm`（使用你已配置的 provider 与密钥），插件不保存、不读取任何 API key。
+- 语料、结果、导出都在本机 `<workspaceDir>/courtyard_forge/`。
+- 默认不自动开始提炼：需要你在「④ 运行」页点「开始提炼」（或在浏览器中打开后手动操作）。
+
+## 已知边界
+
+- 首次导入大语料（28MB / 414 文件）会逐文件复制进 `corpus/`（约多占 28MB），并重建清洗片段；`/api/state` 不再下发逐条记录（`records`），只带 `stats.removed` 的原因计数与样例，全量证据通过导出 `evidence` 获取。
+- 单次模型调用的超时按 Pro 的默认值（evidence 180s、reduce 300s）。超大 `maxTokens`（如 ≥16000）时 DeepSeek 等 provider 可能直接报错，建议 6000–12000。
+- 模型目录里有些 provider 的模型条目很多（如 volink），`/api/models` 只是透传 `ctx.llm` 返回。
+- 独立端口的页面与 DSH 面板 iframe 共享同一份引擎状态（同一 host 进程）。
+
+## 版本（最新在上）
+
+- 1.6.1 — 2026-12-24：把调校后的四区块（名称 / 描述 / 要点，profile 7 点、dialogue 3 点、story 7 点、depth 7 点）写入 `lib/pro.js` 的 `DEFAULT_BLOCKS`，成为全新安装与「恢复默认区块（`/api/config {resetBlocks:true}`）」共用的默认内容；`tools/default_blocks_promoted_20261224.json` 留了一份快照。仓库 `cordis.patch.yml` 不再写死本机 `workspaceDir`（默认 `config: {}`），`resolveWorkspace()` 优先选已有 `courtyard_forge/state.json` 的工作区、其次含 `char_info.md` / `dataset` 的工作区，并支持在 profile 的 `cordis.patch.yml` 里覆盖。补充 MIT LICENSE、.gitignore/.gitattributes、GitHub Actions CI、`tests/smoke.mjs` 冒烟测试与 `docs/screenshots/` 截图。
+- 1.6.0 — 2026-12-23：新增「🧩 分卷全读（推荐 · 默认）」提炼方式（`lib/volume.js`、`POST /api/volume`、工具 `volume`）：把 `dataset/01_game_dialogue_md` 的 605 场对话按篇切成 20 卷（每卷 ≤ 48,000 字符，不跨文件、不切断单场）→ 每卷一次调用让模型逐场写引用 `[场景 Sxxxx]` 的证据笔记 → `citedSceneIds()` 用正则对照 605 个合法编号核对「逐场笔记覆盖率」→ 对未被引用的场次打包补读（最多 4 轮、最多 35% 场次）→ 全部笔记 1 次归并成稿 → 对成稿再统计引用覆盖率。报告写 `courtyard_forge/volume_report.json`，并随 `state.volumeReport`、`job.volume` 下发；⑤ 结果页顶部显示「📊 分卷全读 · 引用覆盖率核对」卡（逐场笔记覆盖 → 补读次数/场次 → 补读后覆盖 → 成稿引用覆盖、仍未覆盖清单、耗时、笔记数/字数、成稿字数）。④ 运行页改为「提炼方式（三选一）」单选：🧩 分卷全读（推荐 · 默认）／⚡ 取样提取（极速）／🧱 全量提取（分块，标注「时间与费用极高，不推荐」）；`state.settings.runMode` 默认 `volume`。仅当数据集含 `01_game_dialogue_md/` 且角色名能匹配到场景时分卷可用。
+- 1.5.1 — 2026-12-23：导出预览改为独立浮层窗口（`#pvLayer` / `.pvWin`）：`openPreviewWin(dir,file)` 每次点击新建窗口、各自「复制全文 / 下载 / ✕」，可拖标题栏（限制在视口内、双击复位居中），Esc 关闭最上层；不再受主界面轮询 `render()` 影响而跑到页面底部。`VERSION='1.5.1'`。
+- 1.5.0 — 2026-12-23：导出格式改为下拉选择（`all` 或单格式）；`md` 改为四个分区各自一份独立 Markdown（`01_角色信息提炼_<名>.md` … `04_角色深度设计_<名>.md`）；新增可选导出文件夹（`state.settings.exportDir`、`outDir` 参数、`/api/fs`、`/api/mkdir`、内置「选择导出文件夹」弹窗、`恢复默认`）；自定义目录导出的文件直接放在所选文件夹并同样进入历史导出记录（标「自定义目录」，`id` 为目录路径，支持预览与打开目录）。
+- 1.4.0 — 2026-12-23：⑥ 导出页新增「历史导出记录」：枚举所有带 `manifest.json` 的导出目录（`listExportHistory()`、`GET /api/exports`、`POST /api/reveal`），记录条可展开文件明细、预览/下载文件、复制路径、在文件管理器打开目录；运行类型从 `runs/<runId>/meta.json` 读取。
+- 1.2.0 — 2026-12-23：新增「⚡ 极速直读」（`lib/fast.js`、`POST /api/fast`、工具 `fast`）：每区块 1 次模型调用，story 整本 605 场对话一次成稿，dialogue/depth/profile 分层抽样；`targetChar`（v1.3.0）绑定提炼对象并让抽样随角色变化；`/api/cancel` 与阶段保存（v1.1.1）。
+
+以下为早期版本：
+
+- 1.0.0 — 2026-12-21：首个版本。以 Pro 清洗/解析/四区块/分层归并/质量审核/版本 diff/五格式导出为核心，新增数据集识别与自动整理、语料库、模型选择、独立 HTTP 端口、DSH 侧栏 iframe、agent 工具。
+- 1.1.0 — 2026-12-21：数据集识别改为两模式（loose 散装目录默认 / structured 规范目录），目录结构简化为 `01_对话` / `02_设定` / `03_其他` + `README.md`；新增 `datasetSpecMarkdown()` 与 `/api/spec`、工具 `spec` / `set-mode`，界面加滑动开关、目录内文件清单与整理说明下载；状态包去掉 `records` 并精简清洗展示。

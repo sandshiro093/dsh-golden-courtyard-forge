@@ -1,0 +1,18 @@
+# 依赖
+node_modules/
+.pnpm-store/
+
+# 本机运行数据（语料、结果、导出、历史、设置）——绝不提交
+courtyard_forge/
+*.sqlite
+*.db
+
+# 日志与临时文件
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+tests/.tmp/
+.cache/
+coverage/

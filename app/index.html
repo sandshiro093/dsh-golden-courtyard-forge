@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>黄金庭院工坊 · 角色资料提炼工作台</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div id="app">
+    <header class="top">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">❀</span>
+        <div>
+          <h1>黄金庭院工坊</h1>
+          <div class="tag">角色资料提炼工作台 Pro · 服务端版</div>
+        </div>
+      </div>
+      <div class="topRight">
+        <span id="topStatus" class="pill">加载中…</span>
+        <button id="btnOpenBrowser" class="btn ghost" title="在新标签页打开独立端口">↗ 浏览器打开</button>
+        <button id="btnRefresh" class="btn ghost" title="重新读取服务端状态">⟳ 刷新</button>
+      </div>
+    </header>
+    <div class="layout">
+      <nav id="nav" aria-label="步骤">
+        <button data-tab="ingest" class="on"><b>①</b> 语料</button>
+        <button data-tab="clean"><b>②</b> 清洗</button>
+        <button data-tab="blocks"><b>③</b> 区块</button>
+        <button data-tab="run"><b>④</b> 运行</button>
+        <button data-tab="results"><b>⑤</b> 结果</button>
+        <button data-tab="export"><b>⑥</b> 导出</button>
+        <div class="navFoot" id="navFoot"></div>
+      </nav>
+      <main id="main"></main>
+    </div>
+    <div id="toast" class="toast"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

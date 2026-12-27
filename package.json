@@ -1,0 +1,63 @@
+{
+  "name": "dsh-golden-courtyard-forge",
+  "version": "1.6.1",
+  "description": "黄金庭院工坊：以角色资料提炼工作台 Pro 为核心的 DSH 插件。识别并整理数据集，清洗语料，按可自定义的四段式区块提炼角色档案（语言模式 / 背景故事 / 角色深度设计），导出纯文本 MD、SillyTavern 世界书 JSON 与角色卡 JSON。提供独立网页端口与侧栏面板。",
+  "license": "MIT",
+  "author": "guifengyuan",
+  "homepage": "https://github.com/guifengyuan/dsh-golden-courtyard-forge#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/guifengyuan/dsh-golden-courtyard-forge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/guifengyuan/dsh-golden-courtyard-forge/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "sillytavern",
+    "character-card",
+    "worldbook",
+    "character-extraction",
+    "prompt-forge"
+  ],
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "check": "node tests/smoke.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "app",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "tests",
+    "LICENSE",
+    "CHANGELOG.md",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
