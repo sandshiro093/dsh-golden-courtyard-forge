@@ -91,6 +91,8 @@
   /* ------------------------------ ① 语料 ------------------------------ */
 
   function ingestStatus(d, modeId) {
+    if (d && d.pending) return { cls: 'warn', label: '⏳ 正在扫描目录…' }
+    if (d && d.overTotalLimit) return { cls: 'bad', label: '✗ 文本合计超过 64MB 上限 · 需精简或分批' }
     if (!d || !d.exists) return { cls: 'bad', label: '✗ 目录不存在' }
     if (d.kind === 'empty' || !d.textFiles) return { cls: 'warn', label: '⚠ 没有可读取的文本文件' }
     if (modeId === 'loose' && (d.kind === 'loose' || d.ready)) return { cls: 'ok', label: '✓ 散装目录 · 可直接导入' }
@@ -127,10 +129,12 @@
           <button id="bImport" class="btn primary">导入到语料库</button>
         </div>
         <p class="summary">${esc(S.summary || '')}</p>
-        ${loose ? `<div class="dirFiles">
+        ${loose ? (d.pending
+          ? `<div class="dirFiles"><div class="dirFilesHead">⏳ 正在扫描目录…</div><p class="empty">正在统计文件数量与文本大小，大目录首次扫描需要几十秒；期间界面可以正常操作，完成后会自动刷新。</p></div>`
+          : `<div class="dirFiles">
           <div class="dirFilesHead">📁 目录内的所有文件 <span class="sub">（递归所有子文件夹；文本 <b>${esc(fmt(d.textFiles || 0))}</b> 个，合计 ${esc(fmt(d.files || 0))} 个文件 · ${esc(fmtBytes(d.bytes || 0))}${d.fileListTotal > dirFiles.length ? '；列表显示前 ' + dirFiles.length + ' 个' : ''}）</span></div>
           ${dirFiles.length ? `<div class="fileList">${dirFiles.slice(0, 300).map((f) => `<span class="fileItem mono">${esc(f)}</span>`).join('')}${d.fileListTotal > Math.min(300, dirFiles.length) ? `<span class="sub">… 还有 ${esc(fmt(d.fileListTotal - Math.min(300, dirFiles.length)))} 个文件</span>` : ''}</div>` : '<p class="empty">这个目录里没有可读取的文本文件。</p>'}
-        </div>` : ''}
+        </div>`) : ''}
         ${cats.length ? `<div class="chips">${cats.map((c) => `<span class="chip">${esc(c.label || c.id || '')} <b>${esc(fmt(c.files || 0))}</b> 个文件${c.chars ? ' · ' + esc(fmt(c.chars)) + ' 字' : ''}</span>`).join('')}</div>` : ''}
       </div>
       <div class="card">
@@ -157,8 +161,10 @@
 
   function bindIngest() {
     const kindToast = (scan) => {
+      if (scan && scan.pending) return '仍在扫描目录…请稍候'
       if (!scan || !scan.exists) return '该目录不存在'
       if (scan.kind === 'empty' || !scan.textFiles) return '该目录里没有可读取的文本文件'
+      if (scan.overTotalLimit) return '⚠ 已识别目录，但文本合计超过 64MB 上限：直接导入会被拒绝，请精简数据集或分批导入'
       if (scan.kind === 'loose') return '已识别：散装目录 · 可直接导入'
       if (scan.isStructured || scan.kind === 'structured') return '已识别：规范目录 · 可直接导入'
       return '已识别：目录存在，但未按规范整理（可点「整理成规范目录」，或切到散装目录直接导入）'
@@ -168,7 +174,10 @@
         const mode = b.dataset.mode === 'structured' ? 'structured' : 'loose'
         if (S && S.detectMode === mode) return
         const dir = $('datasetDir') ? $('datasetDir').value.trim() : ''
-        const r = await postJSON('/api/config', { dir, detectMode: mode })
+        const btns = Array.from(document.querySelectorAll('.modeBtn[data-mode]')); btns.forEach((x) => { x.disabled = true })
+        toast('⏳ 正在重新识别数据集目录…（扫描在后台线程进行，界面可继续操作）')
+        let r
+        try { r = await postJSON('/api/config', { dir, detectMode: mode }) } catch (e) { r = { ok: false, error: String(e?.message ?? e) } } finally { btns.forEach((x) => { x.disabled = false }) }
         if (!r.ok) return toast('❌ ' + (r.error || ''))
         setState(r.state, { resetBlocks: false })
         toast(mode === 'loose' ? '已切到：散装目录（直接读取文件夹内所有文本文件）' : '已切到：规范目录（按整理说明识别）')
@@ -177,7 +186,11 @@
     })
     $('bScan').onclick = async () => {
       const dir = $('datasetDir').value.trim()
-      const r = await postJSON('/api/config', { dir, detectMode: S.detectMode })
+      const btn = $('bScan'); const label = btn.textContent
+      btn.disabled = true; btn.textContent = '⏳ 正在扫描…'
+      toast('⏳ 正在扫描目录…（扫描在后台线程进行，界面可继续操作）')
+      let r
+      try { r = await postJSON('/api/config', { dir, detectMode: S.detectMode }) } catch (e) { r = { ok: false, error: String(e?.message ?? e) } } finally { if ($('bScan')) { $('bScan').disabled = false; $('bScan').textContent = label } }
       if (!r.ok) return toast('❌ ' + (r.error || ''))
       const scan = r.state.detection || {}
       setState(r.state, { resetBlocks: false })

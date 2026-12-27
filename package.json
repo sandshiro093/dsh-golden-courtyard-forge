@@ -1,6 +1,6 @@
 {
   "name": "dsh-golden-courtyard-forge",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "黄金庭院工坊：以角色资料提炼工作台 Pro 为核心的 DSH 插件。识别并整理数据集，清洗语料，按可自定义的四段式区块提炼角色档案（语言模式 / 背景故事 / 角色深度设计），导出纯文本 MD、SillyTavern 世界书 JSON 与角色卡 JSON。提供独立网页端口与侧栏面板。",
   "license": "MIT",
   "author": "sandshiro093",

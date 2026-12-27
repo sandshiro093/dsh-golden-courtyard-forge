@@ -3,9 +3,11 @@
  * 运行：node tests/smoke.mjs   （Node.js >= 20）
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { datasetSpecMarkdown, detectDataset } from '../lib/scan.js'
+import { Worker } from 'node:worker_threads'
+import { datasetSpecMarkdown, datasetSummaryText, detectDataset, pendingDetection } from '../lib/scan.js'
 import { DEFAULT_BLOCKS, DEFAULT_OPTIONS, cleanString } from '../lib/pro.js'
 import { buildVolumes, citedSceneIds, packMissingScenes } from '../lib/volume.js'
 import { FAST_TUNING, targetStatsFor } from '../lib/fast.js'
@@ -58,6 +60,26 @@ check('packMissingScenes returns array', Array.isArray(missing) || Array.isArray
 check('FAST_TUNING defined', typeof FAST_TUNING === 'object' && FAST_TUNING !== null)
 const st = targetStatsFor({ text: '爱莉希雅：你好\n芽衣：你好', lines: 2, chars: 15 }, '爱莉希雅')
 check('targetStatsFor counts mentions', st && (st.mentions >= 1 || st.lines >= 1), JSON.stringify(st))
+
+// 7) 大目录扫描：worker 线程执行（不阻塞主线程）、fileList 截断、总量上限提示
+const pd = pendingDetection(path.join(here, 'dataset'))
+check('pendingDetection placeholder', pd.pending === true && pd.kind === 'pending' && pd.exists === false && pd.fileList.length === 0 && pd.notes.length === 1 && pd.overTotalLimit === false)
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'courtyard-scan-'))
+try {
+  for (let i = 0; i < 305; i++) fs.writeFileSync(path.join(tmpDir, 'line_' + String(i).padStart(3, '0') + '.txt'), 'NPC：hello ' + i + '\n')
+  const detDirect = detectDataset(tmpDir, { mode: 'loose', maxTotalBytes: 10 })
+  check('detectDataset caps fileList at 300', detDirect.fileList.length === 300 && detDirect.fileListTotal === 305 && detDirect.files === 305, `list=${detDirect.fileList.length}, total=${detDirect.fileListTotal}`)
+  check('detectDataset notes over-limit', (detDirect.notes || []).some(n => n.includes('语料库总量上限')))
+  check('detectDataset flags overTotalLimit', detDirect.overTotalLimit === true && datasetSummaryText(detDirect).includes('超过语料库总量上限'))
+  const wdet = await new Promise((resolve) => {
+    const w = new Worker(new URL('../lib/detect-worker.js', import.meta.url), { workerData: { dir: tmpDir, mode: 'loose', maxTotalBytes: 10 } })
+    w.once('message', (m) => resolve(m))
+    w.once('error', (e) => resolve({ ok: false, error: String(e?.message ?? e) }))
+  })
+  check('worker thread detects dataset', wdet && wdet.ok === true && wdet.det && wdet.det.files === 305 && wdet.det.fileList.length === 300 && wdet.det.kind === 'loose', wdet && wdet.error ? wdet.error : '')
+} finally {
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch {}
+}
 
 console.log(`\n${pass} passed, ${fail} failed`)
 if (fail) process.exit(1)
