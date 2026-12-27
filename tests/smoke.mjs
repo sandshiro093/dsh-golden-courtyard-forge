@@ -11,7 +11,7 @@ import { datasetSpecMarkdown, datasetSummaryText, detectDataset, pendingDetectio
 import { DEFAULT_BLOCKS, DEFAULT_OPTIONS, cleanString } from '../lib/pro.js'
 import { buildVolumes, citedSceneIds, packMissingScenes } from '../lib/volume.js'
 import { FAST_TUNING, targetStatsFor, parseDialogueScenes } from '../lib/fast.js'
-import { callLLM, parseJsonLoose } from '../lib/llm.js'
+import { callLLM, callLLMWithRetry, parseJsonLoose } from '../lib/llm.js'
 import * as engine from '../lib/engine.js'
 import { organizeForVolume } from '../lib/dialogue_md.js'
 
@@ -61,6 +61,70 @@ const objectFinish = await callFake([{ type: 'finish', reason: { kind: 'max-toke
 check('callLLM serializes non-error object finish reason', objectFinish.ok === false && objectFinish.message.includes('"kind":"max-tokens"') && !objectFinish.message.includes('[object Object]'), objectFinish.message)
 const textOk = await callFake([{ type: 'text-delta', text: '你好' }, { type: 'finish', reason: { kind: 'stop' } }])
 check('callLLM still collects text deltas and finish reason', textOk.ok === true && textOk.value.text === '你好' && textOk.value.finishReason?.kind === 'stop', JSON.stringify(textOk.value))
+
+// 4c) 输出预算自适应 / 瞬时失败重试 / 立即失败 / 取消（全部脚本化，不访问网络）
+const scriptedLLM = (script) => {
+  const calls = []
+  const ctx = { get: (name) => name === 'llm' ? { stream: (options) => { const i = calls.length; calls.push(options); const entry = script[Math.min(i, script.length - 1)]; return (async function* () { for (const c of entry) yield c })() } } : undefined }
+  return { ctx, calls }
+}
+const rawCall = async (chunks, extra = {}) => {
+  const h = scriptedLLM([chunks])
+  try { return { ok: true, value: await callLLM(h.ctx, { provider: 'x', model: 'y' }, { system: 's', user: 'u', label: '测试', timeoutMs: 1000, ...extra }) } }
+  catch (e) { return { ok: false, error: e } }
+}
+const reasoningOnly = await rawCall([{ type: 'reasoning-delta', text: '我先想想' }, { type: 'usage', usage: { inputTokens: 10, outputTokens: 8000 } }, { type: 'finish', reason: { kind: 'max-tokens' } }], { maxTokens: 8000 })
+check('callLLM drops reasoning-only output and diagnoses empty max-tokens', reasoningOnly.ok === false && reasoningOnly.error.code === 'EMPTY_MAX_TOKENS' && reasoningOnly.error.reasoningChars === 4 && reasoningOnly.error.maxTokens === 8000 && reasoningOnly.error.message.includes('仅收到思考内容') && reasoningOnly.error.message.includes('8000 tokens'), reasoningOnly.error?.message || '')
+const partialError = await rawCall([{ type: 'text-delta', text: '半' }, { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message: 'boom' } } }])
+check('callLLM rejects partial text on error finish', partialError.ok === false && partialError.error.code === 'LLM_FINISH_ERROR' && partialError.error.textChars === 1 && partialError.error.message.includes('不完整正文'), partialError.error?.message || '')
+const partialAborted = await rawCall([{ type: 'text-delta', text: '半' }, { type: 'finish', reason: { kind: 'aborted' } }])
+check('callLLM rejects partial text on aborted finish', partialAborted.ok === false && partialAborted.error.code === 'LLM_ABORTED' && partialAborted.error.textChars === 1, partialAborted.error?.message || '')
+
+const retryRoute = { provider: 'x', model: 'y' }
+const h1 = scriptedLLM([
+  [{ type: 'reasoning-delta', text: '思考ing' }, { type: 'finish', reason: { kind: 'max-tokens' } }],
+  [{ type: 'text-delta', text: '完成' }, { type: 'finish', reason: { kind: 'stop' } }],
+])
+const infos1 = []
+const r1 = await callLLMWithRetry(h1.ctx, retryRoute, { system: 's', user: 'u', label: '升级', maxTokens: 8000, retries: 0, wait: async () => {}, onRetry: (i) => infos1.push(i) })
+check('empty max-tokens doubles output budget and retries the call', r1.text === '完成' && h1.calls.length === 2 && h1.calls[0].maxTokens === 8000 && h1.calls[1].maxTokens === 16000 && infos1.length === 1 && infos1[0].kind === 'escalate' && infos1[0].nextBudget === 16000 && r1.budgetEscalations === 1 && r1.attempts === 2 && r1.maxTokens === 16000, JSON.stringify({ budgets: h1.calls.map(c => c.maxTokens), infos: infos1.map(i => i.kind) }))
+
+const h2 = scriptedLLM([
+  [{ type: 'text-delta', text: '半截旧正文' }, { type: 'finish', reason: { kind: 'max-tokens' } }],
+  [{ type: 'reasoning-delta', text: '再想' }, { type: 'text-delta', text: '完整新正文' }, { type: 'finish', reason: { kind: 'stop' } }],
+])
+const infos2 = []
+const r2 = await callLLMWithRetry(h2.ctx, retryRoute, { system: 's', user: 'u', label: '截断', maxTokens: 8000, retries: 0, wait: async () => {}, onRetry: (i) => infos2.push(i) })
+check('truncated (max-tokens with text) is discarded and retried with a larger budget', r2.text === '完整新正文' && r2.truncated === false && h2.calls.map(c => c.maxTokens).join(',') === '8000,16000' && infos2.some(i => i.kind === 'escalate' && i.message.includes('正文可能被截断')), JSON.stringify({ budgets: h2.calls.map(c => c.maxTokens), text: r2.text }))
+
+const h3 = scriptedLLM([[{ type: 'text-delta', text: '到上限的正文' }, { type: 'finish', reason: { kind: 'max-tokens' } }]])
+const infos3 = []
+const r3 = await callLLMWithRetry(h3.ctx, retryRoute, { system: 's', user: 'u', label: '封顶', maxTokens: 8000, maxTokensCap: 32000, retries: 0, wait: async () => {}, onRetry: (i) => infos3.push(i) })
+check('budget escalation stops at cap and reports truncated result', r3.text === '到上限的正文' && r3.truncated === true && r3.maxTokens === 32000 && h3.calls.map(c => c.maxTokens).join(',') === '8000,16000,32000' && infos3.map(i => i.kind).join(',') === 'escalate,escalate,truncated', JSON.stringify({ budgets: h3.calls.map(c => c.maxTokens), infos: infos3.map(i => i.kind) }))
+
+const h4 = scriptedLLM([
+  [{ type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429 rate limited' } } }],
+  [{ type: 'text-delta', text: '恢复后的正文' }, { type: 'finish', reason: { kind: 'stop' } }],
+])
+const infos4 = []; const waits4 = []
+const r4 = await callLLMWithRetry(h4.ctx, retryRoute, { system: 's', user: 'u', label: '重试', maxTokens: 8000, retries: 2, wait: async (ms) => { waits4.push(ms) }, onRetry: (i) => infos4.push(i) })
+check('transient error is retried with exponential backoff and succeeds', r4.text === '恢复后的正文' && r4.attempts === 2 && h4.calls.length === 2 && waits4.join(',') === '1500' && infos4.length === 1 && infos4[0].kind === 'retry' && infos4[0].attempt === 1 && infos4[0].delayMs === 1500 && infos4[0].message.includes('RATE_LIMIT'), JSON.stringify({ waits: waits4, infos: infos4.map(i => i.message) }))
+
+const h5 = scriptedLLM([[{ type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429 rate limited' } } }]])
+const infos5 = []; let e5 = null
+try { await callLLMWithRetry(h5.ctx, retryRoute, { system: 's', user: 'u', label: '重试耗尽', retries: 2, wait: async () => {}, onRetry: (i) => infos5.push(i) }) } catch (e) { e5 = e }
+check('exhausted retries rethrow the last readable error', e5 && e5.code === 'LLM_FINISH_ERROR' && e5.failureCode === 'RATE_LIMIT' && e5.retryable === false && h5.calls.length === 3 && infos5.length === 2 && e5.message.includes('429 rate limited'), e5?.message || '')
+
+const h6 = scriptedLLM([[{ type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH', message: '401 invalid api key' } } }]])
+const infos6 = []; let e6 = null
+try { await callLLMWithRetry(h6.ctx, retryRoute, { system: 's', user: 'u', label: '认证失败', retries: 3, wait: async () => {}, onRetry: (i) => infos6.push(i) }) } catch (e) { e6 = e }
+check('auth failure is not retried', e6 && e6.failureCode === 'AUTH' && e6.retryable === false && h6.calls.length === 1 && infos6.length === 0 && e6.message.includes('AUTH'), e6?.message || '')
+
+const abortedController = new AbortController(); abortedController.abort()
+const h7 = scriptedLLM([[{ type: 'text-delta', text: '不应出现' }, { type: 'finish', reason: { kind: 'stop' } }]])
+let e7 = null
+try { await callLLMWithRetry(h7.ctx, retryRoute, { system: 's', user: 'u', signal: abortedController.signal, retries: 3, wait: async () => {} }) } catch (e) { e7 = e }
+check('pre-aborted signal stops before any model call or retry', e7 && e7.name === 'AbortError' && h7.calls.length === 0, e7?.name || '')
 
 // 5) 分卷全读：切卷不跨文件 / 引用覆盖核对
 const mk = (n, file, chars = 100) => ({ id: 'S' + String(n).padStart(4, '0'), no: n, file, fileTitle: file, file: file, group: 'g', sceneNo: n, chars, text: 'x' })
@@ -212,6 +276,49 @@ try {
   check('re-importing another local dir updates datasetDir and invalidates the old ready output', impS2.ok === true && path.resolve(stImp.datasetDir) === path.resolve(srcA) && stImp.detectMode === 'structured' && stImp.volume.available === false && stImp.volume.ready.usable === false, JSON.stringify({ ok: impS2.ok, error: impS2.error, dir: stImp.datasetDir, avail: stImp.volume.available }))
 } finally {
   try { fs.rmSync(wsAuto, { recursive: true, force: true }) } catch {}
+}
+
+// 11) 分卷全读端到端（脚本化模型）：空正文 max-tokens → 自动提高输出预算 → 继续完成，不再一次失败就整任务中断
+const wsRun = fs.mkdtempSync(path.join(os.tmpdir(), 'courtyard-llmrun-'))
+try {
+  const srcRun = path.join(wsRun, 'dataset')
+  fs.mkdirSync(path.join(srcRun, '01_对话'), { recursive: true })
+  fs.mkdirSync(path.join(srcRun, '02_设定'), { recursive: true })
+  fs.writeFileSync(path.join(srcRun, '01_对话', '开场对话.txt'), '昔涟：愿你不虚此行。\n苏：这是属于我们的故事。\n')
+  fs.writeFileSync(path.join(srcRun, '02_设定', '设定.md'), '# 设定\n昔涟是故事的主角。\n')
+  const refs = Array.from({ length: 20 }, (_, i) => `[场景 S${String(i + 1).padStart(4, '0')}] 记录`).join('\n')
+  const streamedOptions = []
+  const runCtx = {
+    get(name) {
+      if (name !== 'llm') return undefined
+      return {
+        stream(options) {
+          streamedOptions.push({ maxTokens: options.maxTokens, prompt: options.messages?.[0]?.content?.[0]?.text || '' })
+          const n = streamedOptions.length
+          return (async function* () {
+            if (n === 1) { yield { type: 'reasoning-delta', text: '先思考很久' }; yield { type: 'finish', reason: { kind: 'max-tokens' } }; return }
+            if (n === 2) { yield { type: 'reasoning-delta', text: '整理逐场笔记' }; yield { type: 'text-delta', text: '逐场笔记：\n' + refs }; yield { type: 'finish', reason: { kind: 'stop' } }; return }
+            yield { type: 'text-delta', text: '# 昔涟 · 角色档案\n' + refs }; yield { type: 'finish', reason: { kind: 'stop' } }
+          })()
+        },
+      }
+    },
+    effect() {},
+    tools: { register() {} },
+  }
+  const engRun = engine.createEngine(runCtx, { workspaceDir: wsRun })
+  await engRun.apiConfig({ dir: srcRun, targetChar: '昔涟', provider: 'test', model: 'test-model', runMode: 'volume', retries: 1, maxTokens: 6000, temperature: 0.2 })
+  const startRun = await engRun.apiVolume({ blocks: ['profile'] })
+  let runState = engRun.apiState()
+  for (let i = 0; i < 200 && runState.job && ['running', 'pending'].includes(runState.job.status); i++) {
+    await new Promise(r => setTimeout(r, 100))
+    runState = engRun.apiState()
+  }
+  const jobEnd = runState.job
+  if (jobEnd && ['running', 'pending'].includes(jobEnd.status)) { try { engRun.apiCancel() } catch {} }
+  check('volume job recovers from empty max-tokens via budget escalation and completes', startRun.ok === true && jobEnd?.status === 'done' && streamedOptions.length === 3 && streamedOptions.map(x => x.maxTokens).join(',') === '8000,16000,10000' && String(runState.results?.profile || '').includes('[场景 S0001]') && (jobEnd.logs || []).some(l => String(l).includes('输出预算升级')) && runState.volume?.withResult?.includes('profile'), JSON.stringify({ ok: startRun.ok, startError: startRun.error, status: jobEnd?.status, error: jobEnd?.error, budgets: streamedOptions.map(x => x.maxTokens), logs: (jobEnd?.logs || []).slice(-6) }))
+} finally {
+  try { fs.rmSync(wsRun, { recursive: true, force: true }) } catch {}
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

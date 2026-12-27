@@ -2,6 +2,12 @@
 
 版本号遵循语义化版本（主版本.次版本.修订号）。完整设计与接口说明见 [docs/DETAIL.md](./docs/DETAIL.md) 的「版本」一节。
 
+## 1.6.7 — 2026-12-27
+
+- **修复提炼中途一次模型空回复就整任务失败（表现为「切到别的会话/后台就提炼失败」）**：分卷全读的失败日志显示模型把输出预算全用在思考上、正文 0 字（`finish: max-tokens`），旧版直接报「模型没有返回文本」并中断整个任务。新增 `callLLMWithRetry`（`lib/llm.js`）：遇到空正文 `max-tokens`，把输出预算翻倍（`8000 → 16000 → … → 32000` 上限）后重试；正文被截断（`max-tokens` 但有正文）也丢弃不完整正文、提高预算重试，仍触顶才保留并提示「可能被截断」；临时性错误（如 `RATE_LIMIT` / `SERVER` / `NETWORK`）按「重试次数」指数退避重试（1.5s → 3s → 6s… 上限 30s）；`AUTH`、`BAD_REQUEST`、`CONTENT_FILTER`、`MODEL_NOT_FOUND`、`CONTEXT_LENGTH` 立即失败不浪费调用；用户取消（AbortSignal）立即生效。分卷全读（逐场笔记 / 补读 / 归并）与取样提取（极速）全部接入；分块全量也使用同一套重试。任务在「输出预算升级 N」「模型调用失败，将重试…」「已重试恢复」时写入运行日志，运行状态与导出不受页面 / 会话切换影响。
+- **诊断**：旧 `callLLM` 只拼接 `text-delta`（不含 `reasoning-delta`），`finish:` 或错误时直接抛错且整任务 catch 停止；失败 run 为 `minimax/DeepSeek-Flash`、`profile V03`、`max-tokens`、52.4s、正文 0。DSH 的 `ctx.llm.stream` 本身不按页面可见性暂停请求，任务由插件服务端后台异步执行；之前「不能后台提炼」的直接触发因素是中间一次模型空输出 / 截断变成致命错误。
+- **自测**：`tests/smoke.mjs` 新增 14 条脚本化断言（不访问网络）：纯思考 max-tokens 诊断、错误 finish 丢弃半截正文、预算翻倍重试、截断正文丢弃重试、到达上限标记 truncated、瞬态错误指数退避成功、重试耗尽报最后错误、AUTH 不重试、取消不调用，以及一条**分卷全读端到端**（脚本模型第一次只思考返回 max-tokens → 系统升级预算 → 完成逐场笔记 → 归并成稿 → 任务 done），现 **67 passed, 0 failed**。
+
 ## 1.6.6 — 2026-12-27
 
 - **修复模型报错被显示为 `[object Object]`**：`lib/llm.js` 的 `callLLM` 在模型流没有正文时读取结束原因 `finish.reason`；遇到 DSH 的错误结构 `{kind:'error', failure:{code,message}}` 时改为输出 `error: <code>: <message>`（例如 `error: AUTH: 401 ...`），不再把对象直接拼进错误提示。成功路径（拼接 `text-delta`、返回 `{text, finishReason, ms}`）不变。
