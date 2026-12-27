@@ -2,6 +2,12 @@
 
 版本号遵循语义化版本（主版本.次版本.修订号）。完整设计与接口说明见 [docs/DETAIL.md](./docs/DETAIL.md) 的「版本」一节。
 
+## 1.6.8 — 2026-12-27
+
+- **推理强度（思考预算）可设，默认不再把预算耗在思考上**：④ 运行页参数区新增「推理强度（思考预算）」下拉框（`#pReasoning`）。`auto`（默认）会读取当前模型声明的推理档位并选**最低档**：支持 `off` 的模型直接关闭思考；自适应档位模型选最低非空档（如 `low`）。也可显式选 `off / minimal / low / medium / high / xhigh / max`；模型不支持的档位自动回退最低档，并在运行日志说明。模型未声明推理档位时不额外下发（沿用服务端默认）。`/api/models` 每项新增 `reasoning: { efforts:[{id,name}], defaultEffort }`；`state.settings.reasoningEffort` 持久化；`lib/llm.js` 的 `callLLM` 把实际档位放进 `ctx.llm.stream(options)` 的 `options.reasoningEffort`（`auto` 绝不原样下发）。分卷全读 / 极速提取 / 分块全量所有调用生效；任务启动日志新增「推理强度：已应用「x」（自动选最低档）」/「沿用服务端默认」。Agent 工具新增参数 `reasoningEffort`。
+- **原因**：监测 `minimax/MiniMax-M3.1-Flash` 提炼时发现该推理型模型每次调用先输出 3–4 万字符思考（8000 tokens 全耗在思考上，正文 0 字），第三次升到 32000 tokens 才写出 60 场笔记，单次耗时约 5 分钟；而此前 `minimax/DeepSeek-Flash` 同任务每卷 31–50 秒。慢的是该模型没限制推理强度，不是所有 minimax 模型/provider 都慢。
+- **兼容与自测**：`lib/engine.js` 的 `resolveRoute` 统一解析推理能力并把结果写入 `route.reasoning` / `route.reasoningEffort`，运行日志、run meta 记录实际档位；`listModelCatalog` 读取 `llm.resolveModelInfo(provider, id)` 失败时不影响模型列表。`tests/smoke.mjs` 新增 11 条断言（归一化、auto 取最低档、显式档、回退与说明、无声明不传、目录暴露能力、callLLM 下发/不下发 auto、引擎端到端假模型自动用 low 并写入日志、配置持久化），现 **78 passed, 0 failed**。
+
 ## 1.6.7 — 2026-12-27
 
 - **修复提炼中途一次模型空回复就整任务失败（表现为「切到别的会话/后台就提炼失败」）**：分卷全读的失败日志显示模型把输出预算全用在思考上、正文 0 字（`finish: max-tokens`），旧版直接报「模型没有返回文本」并中断整个任务。新增 `callLLMWithRetry`（`lib/llm.js`）：遇到空正文 `max-tokens`，把输出预算翻倍（`8000 → 16000 → … → 32000` 上限）后重试；正文被截断（`max-tokens` 但有正文）也丢弃不完整正文、提高预算重试，仍触顶才保留并提示「可能被截断」；临时性错误（如 `RATE_LIMIT` / `SERVER` / `NETWORK`）按「重试次数」指数退避重试（1.5s → 3s → 6s… 上限 30s）；`AUTH`、`BAD_REQUEST`、`CONTENT_FILTER`、`MODEL_NOT_FOUND`、`CONTEXT_LENGTH` 立即失败不浪费调用；用户取消（AbortSignal）立即生效。分卷全读（逐场笔记 / 补读 / 归并）与取样提取（极速）全部接入；分块全量也使用同一套重试。任务在「输出预算升级 N」「模型调用失败，将重试…」「已重试恢复」时写入运行日志，运行状态与导出不受页面 / 会话切换影响。

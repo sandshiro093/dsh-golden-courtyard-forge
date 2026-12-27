@@ -452,6 +452,34 @@
     return opts
   }
 
+  function selectedModelEntry(st = (S && S.settings) || {}) {
+    if (!st.provider || !st.model) return null
+    const p = ((catalog && catalog.providers) || []).find((x) => x.provider === st.provider)
+    return ((p && p.models) || []).find((x) => x.id === st.model) || null
+  }
+
+  function reasoningLabel(id) {
+    return ({ auto: '自动 · 选最低可用档（省思考）', off: 'off · 关闭思考', minimal: 'minimal · 最少', low: 'low · 低', medium: 'medium · 中', high: 'high · 高', xhigh: 'xhigh · 很高', max: 'max · 最高' })[id] || id
+  }
+
+  function reasoningOptions(st = (S && S.settings) || {}) {
+    const info = selectedModelEntry(st) && selectedModelEntry(st).reasoning
+    const cur = st.reasoningEffort || 'auto'
+    let opts = `<option value="auto" ${cur === 'auto' ? 'selected' : ''}>${esc(reasoningLabel('auto'))}</option>`
+    const ids = (info && Array.isArray(info.efforts) && info.efforts.length) ? info.efforts.map((e) => e.id) : ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+    for (const id of ids) opts += `<option value="${esc(id)}" ${cur === id ? 'selected' : ''}>${esc(reasoningLabel(id))}${info && info.defaultEffort === id ? ' · 模型默认' : ''}</option>`
+    return opts
+  }
+
+  function reasoningHint(st = (S && S.settings) || {}) {
+    const m = selectedModelEntry(st)
+    const info = m && m.reasoning
+    if (!m) return '选择模型后可查看它支持的推理强度；推理 token 会计入输出上限，自动档会选该模型声明的最低档，避免把预算耗在思考上。'
+    if (!info || !Array.isArray(info.efforts) || !info.efforts.length) return '当前模型未声明可选推理强度：自动档不额外指定，沿用服务端默认（若服务端默认深度思考，可能较慢）。'
+    const canOff = info.efforts.some((e) => e.id === 'off')
+    return `当前模型支持：${info.efforts.map((e) => e.id).join(' / ')}${info.defaultEffort ? '（模型默认 ' + info.defaultEffort + '）' : ''}。自动档 = 最低档${canOff ? '（即 off，关闭思考）' : ''}；推理 token 计入输出上限。实际应用的档位会写进下方运行日志。`
+  }
+
   function viewRun() {
     const st = S.settings || {}
     const chunks = S.chunks || { count: 0, estimatedCalls: 0 }
@@ -522,8 +550,10 @@
           <div class="field"><label>最大输出 tokens</label><input id="pMaxTokens" type="number" min="512" max="32000" step="512" value="${esc(st.maxTokens || 6000)}"></div>
           <div class="field"><label>温度 temperature</label><input id="pTemp" type="number" min="0" max="2" step="0.05" value="${esc(st.temperature ?? 0.25)}"></div>
           <div class="field"><label>失败重试次数</label><select id="pRetries">${[0, 1, 2, 3].map((n) => `<option value="${n}" ${Number(st.retries) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field"><label>推理强度（思考预算）</label><select id="pReasoning">${reasoningOptions(st)}</select></div>
           <div class="field"><label>终审</label><label class="check"><input type="checkbox" id="pAudit" ${st.auditPass ? 'checked' : ''}><span>启用终审（额外 1 次调用 / 区块）</span></label></div>
         </div>
+        <p class="hint" id="reasoningHint">${esc(reasoningHint(st))}</p>
         <div class="row" style="margin-top:10px"><button id="bSaveCfg" class="btn">保存参数</button><span class="spacer"></span><span class="sub">语料 ${esc(fmt(S.recordsTotal))} 条 · ${esc(fmt(chunks.count))} 个分块 · ${enBlocks} 个启用区块 · 预计模型调用约 ${esc(fmt(chunks.estimatedCalls || 0))} 次</span></div>
       </div>
       <div class="card">
@@ -557,6 +587,7 @@
     cfg.maxTokens = Number($('pMaxTokens').value) || 6000
     cfg.temperature = Number($('pTemp').value) || 0
     cfg.retries = Number($('pRetries').value) || 0
+    if ($('pReasoning')) cfg.reasoningEffort = $('pReasoning').value || 'auto'
     cfg.auditPass = $('pAudit').checked
     if ($('fTargetChar')) cfg.targetChar = $('fTargetChar').value.trim()
     const rsel = document.querySelector('input[name="runMode"]:checked')
@@ -589,7 +620,7 @@
       const v = e.target.value; if (!v) { return }
       const i = v.indexOf('::')
       const r = await postJSON('/api/config', { provider: v.slice(0, i), model: v.slice(i + 2) })
-      if (r.ok) { const keep = blocksLocal; setState(r.state); blocksLocal = keep; toast('模型已设为 ' + v.slice(i + 2)) } else toast('❌ ' + (r.error || ''))
+      if (r.ok) { const keep = blocksLocal; setState(r.state); blocksLocal = keep; render(); toast('模型已设为 ' + v.slice(i + 2)) } else toast('❌ ' + (r.error || ''))
     }
     if ($('bReloadModels')) $('bReloadModels').onclick = () => { catalog = null; ensureCatalog(true) }
     if ($('bSaveCfg')) $('bSaveCfg').onclick = async () => {

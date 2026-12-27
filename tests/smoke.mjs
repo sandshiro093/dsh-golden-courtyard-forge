@@ -11,7 +11,7 @@ import { datasetSpecMarkdown, datasetSummaryText, detectDataset, pendingDetectio
 import { DEFAULT_BLOCKS, DEFAULT_OPTIONS, cleanString } from '../lib/pro.js'
 import { buildVolumes, citedSceneIds, packMissingScenes } from '../lib/volume.js'
 import { FAST_TUNING, targetStatsFor, parseDialogueScenes } from '../lib/fast.js'
-import { callLLM, callLLMWithRetry, parseJsonLoose } from '../lib/llm.js'
+import { callLLM, callLLMWithRetry, parseJsonLoose, normalizeReasoningEffort, pickReasoningEffort, resolveRouteReasoning, listModelCatalog } from '../lib/llm.js'
 import * as engine from '../lib/engine.js'
 import { organizeForVolume } from '../lib/dialogue_md.js'
 
@@ -293,7 +293,7 @@ try {
       if (name !== 'llm') return undefined
       return {
         stream(options) {
-          streamedOptions.push({ maxTokens: options.maxTokens, prompt: options.messages?.[0]?.content?.[0]?.text || '' })
+          streamedOptions.push({ maxTokens: options.maxTokens, reasoningEffort: options.reasoningEffort, prompt: options.messages?.[0]?.content?.[0]?.text || '' })
           const n = streamedOptions.length
           return (async function* () {
             if (n === 1) { yield { type: 'reasoning-delta', text: '先思考很久' }; yield { type: 'finish', reason: { kind: 'max-tokens' } }; return }
@@ -301,6 +301,7 @@ try {
             yield { type: 'text-delta', text: '# 昔涟 · 角色档案\n' + refs }; yield { type: 'finish', reason: { kind: 'stop' } }
           })()
         },
+        async resolveModelInfo() { return { reasoning: { efforts: [{ id: 'medium', name: 'Medium' }, { id: 'low', name: 'Low' }], defaultEffort: 'medium' } } },
       }
     },
     effect() {},
@@ -317,9 +318,61 @@ try {
   const jobEnd = runState.job
   if (jobEnd && ['running', 'pending'].includes(jobEnd.status)) { try { engRun.apiCancel() } catch {} }
   check('volume job recovers from empty max-tokens via budget escalation and completes', startRun.ok === true && jobEnd?.status === 'done' && streamedOptions.length === 3 && streamedOptions.map(x => x.maxTokens).join(',') === '8000,16000,10000' && String(runState.results?.profile || '').includes('[场景 S0001]') && (jobEnd.logs || []).some(l => String(l).includes('输出预算升级')) && runState.volume?.withResult?.includes('profile'), JSON.stringify({ ok: startRun.ok, startError: startRun.error, status: jobEnd?.status, error: jobEnd?.error, budgets: streamedOptions.map(x => x.maxTokens), logs: (jobEnd?.logs || []).slice(-6) }))
+  check('engine auto applies the lowest declared reasoning effort to model calls', streamedOptions.every(x => x.reasoningEffort === 'low') && (jobEnd.logs || []).some(l => String(l).includes('已应用「low」')), JSON.stringify({ efforts: streamedOptions.map(x => x.reasoningEffort), logs: (jobEnd?.logs || []).slice(0, 2) }))
+  const cfgReason = await engRun.apiConfig({ reasoningEffort: 'medium' })
+  check('apiConfig persists reasoningEffort in state.settings', cfgReason.ok === true && engRun.apiState().settings?.reasoningEffort === 'medium', JSON.stringify(engRun.apiState().settings || {}))
+  await engRun.apiConfig({ reasoningEffort: 'not a valid value' })
+  check('invalid reasoningEffort falls back to auto', engRun.apiState().settings?.reasoningEffort === 'auto')
 } finally {
   try { fs.rmSync(wsRun, { recursive: true, force: true }) } catch {}
 }
+
+// 10) 推理强度（思考预算）：归一化 / 选择 / 模型能力 / 下发
+check('normalizeReasoningEffort accepts auto + canonical efforts and rejects garbage', normalizeReasoningEffort('AUTO') === 'auto' && normalizeReasoningEffort('') === 'auto' && normalizeReasoningEffort('off') === 'off' && normalizeReasoningEffort('HIGH') === 'high' && normalizeReasoningEffort('not a valid value') === 'auto')
+const rInfo = { reasoning: { efforts: [{ id: 'high', name: 'High' }, { id: 'low', name: 'Low' }, { id: 'off', name: 'Off' }], defaultEffort: 'low' } }
+const pickAuto = pickReasoningEffort(rInfo, 'auto')
+check('pickReasoningEffort auto chooses the lowest declared effort (off)', pickAuto.effort === 'off' && pickAuto.fallback === false && pickAuto.requested === 'auto' && pickAuto.supported.join(',') === 'high,low,off')
+const pickLow = pickReasoningEffort(rInfo, 'low')
+check('pickReasoningEffort honors an explicit supported effort', pickLow.effort === 'low' && pickLow.fallback === false && pickLow.note === '')
+const pickBad = pickReasoningEffort(rInfo, 'max')
+check('pickReasoningEffort falls back to the lowest effort when unsupported (with note)', pickBad.effort === 'off' && pickBad.fallback === true && pickBad.note.includes('max') && pickBad.note.includes('off'))
+const pickNone = pickReasoningEffort(null, 'auto')
+const pickNoneExplicit = pickReasoningEffort({}, 'low')
+check('pickReasoningEffort leaves the field unset when the model declares no efforts', pickNone.effort === null && pickNone.note === '' && pickNoneExplicit.effort === null && pickNoneExplicit.note.includes('未声明'))
+const rCtx = {
+  get(name) {
+    if (name !== 'llm') return undefined
+    return {
+      stream() { return null },
+      async listProviders() { return [{ provider: 'minimax', displayName: 'minimax' }, { provider: 'plain', displayName: 'Plain' }] },
+      async listModels(provider) {
+        if (provider === 'minimax') return [{ id: 'MiniMax-M3.1-Flash', name: 'M3.1 Flash', contextWindow: 1000000 }, { id: 'MiniMax-M2.7', name: 'M2.7', contextWindow: 204800 }]
+        return [{ id: 'plain-model', name: 'plain-model' }]
+      },
+      async resolveModelInfo(provider, id) {
+        if (id === 'MiniMax-M3.1-Flash') return { reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' } }
+        if (id === 'MiniMax-M2.7') return { reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }], defaultEffort: 'off' } }
+        throw new Error('no model info')
+      },
+    }
+  },
+}
+const rCatalog = await listModelCatalog(rCtx)
+const mFlash = rCatalog.providers.find(p => p.provider === 'minimax')?.models?.find(m => m.id === 'MiniMax-M3.1-Flash')
+const mPlain = rCatalog.providers.find(p => p.provider === 'plain')?.models?.find(m => m.id === 'plain-model')
+check('listModelCatalog exposes declared reasoning efforts without breaking plain models', rCatalog.ok === true && mFlash?.reasoning?.efforts?.map(e => e.id).join(',') === 'off,low,high' && mFlash?.reasoning?.defaultEffort === 'low' && mPlain?.reasoning === null, JSON.stringify({ providers: rCatalog.providers }))
+const rrAuto = await resolveRouteReasoning(rCtx, { provider: 'minimax', model: 'MiniMax-M3.1-Flash' }, 'auto')
+const rrHigh = await resolveRouteReasoning(rCtx, { provider: 'minimax', model: 'MiniMax-M3.1-Flash' }, 'high')
+const rrUnsupported = await resolveRouteReasoning(rCtx, { provider: 'minimax', model: 'MiniMax-M3.1-Flash' }, 'max')
+const rrPlain = await resolveRouteReasoning(rCtx, { provider: 'plain', model: 'plain-model' }, 'auto')
+const rrNoCtx = await resolveRouteReasoning({ get() { return undefined } }, { provider: 'x', model: 'y' }, 'auto')
+check('resolveRouteReasoning applies auto/explicit/fallback/unsupported cleanly', rrAuto.effort === 'off' && rrHigh.effort === 'high' && rrUnsupported.effort === 'off' && rrUnsupported.fallback === true && rrPlain.effort === null && rrNoCtx.effort === null)
+const streamOpts = []
+const sCtx = { get(n) { return n === 'llm' ? { stream(opts) { streamOpts.push(opts); return (async function* () { yield { type: 'text-delta', text: 'ok' }; yield { type: 'finish', reason: { kind: 'stop' } } })() } } : undefined } }
+await callLLM(sCtx, { provider: 'p', model: 'm', reasoningEffort: 'off' }, { system: 's', user: 'u', maxTokens: 100 })
+await callLLM(sCtx, { provider: 'p', model: 'm', reasoningEffort: 'auto' }, { system: 's', user: 'u', maxTokens: 100 })
+await callLLM(sCtx, { provider: 'p', model: 'm' }, { system: 's', user: 'u', maxTokens: 100 })
+check('callLLM passes explicit/route reasoningEffort to llm.stream and never forwards auto', streamOpts[0].reasoningEffort === 'off' && !('reasoningEffort' in streamOpts[1]) && !('reasoningEffort' in streamOpts[2]))
 
 console.log(`\n${pass} passed, ${fail} failed`)
 if (fail) process.exit(1)
