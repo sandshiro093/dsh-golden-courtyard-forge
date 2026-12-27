@@ -2,6 +2,13 @@
 
 版本号遵循语义化版本（主版本.次版本.修订号）。完整设计与接口说明见 [docs/DETAIL.md](./docs/DETAIL.md) 的「版本」一节。
 
+## 1.6.5 — 2026-12-27
+
+- **修复「开始提炼提示已有结果」**：分卷全读 / 取样提取现在为每个区块的结果记录来源 `{targetChar, sourceKind, sourceKey(=对话 Markdown 路径+文件大小/mtime), mdDir, mode, runId, at}`（`results.json` 的 `provenance`，随 `state.resultProvenance` 下发）。只有「提炼对象 + 对话源」都匹配的结果才算已有结果并被跳过；旧角色（如爱莉希雅）或旧对话源 / 旧语料分块生成的结果在运行页标为 **过期结果**，自动计入「待提炼」，开始后重新提取（旧结果在覆盖前自动存入版本历史）。升级前没有来源记录的旧结果按首行标题里的角色名判断是否属于当前对象。
+- **状态与重跑体验**：`state.volume` / `state.fast` 新增 `stale:[{id, reason}]`，`pending` 包含过期区块、`withResult` 只含当前来源的区块，`estCalls` 按真实的待提炼区块重算。全部启用区块都已有当前结果时，`volume` / `fast` 返回 `{ok:false, needRerun:true, rerunBlocks:[...]}`；界面会询问是否重跑全部启用区块，确认后继续，并照常走 >24 次调用的二次确认。版本快照与恢复都保留 provenance；清空结果 / 全部清空时一并清除。
+- **修复导入本地语料后显示路径不变**：`importDirToCorpus` 以前在「规范目录」识别模式下、所选目录未按规范整理时，会先把文件复制到工作区固定的 `organized/` 并把 `datasetDir` 改成它，导致路径看起来仍是旧目录。现在 **导入始终读取并绑定用户选中的目录**：当前为「规范目录」模式但选中的是散装目录时，自动按散装目录导入并把 `detectMode` 切到 `loose`（返回 `modeSwitched:true`，toast 提示）；不再复制到 `organized/`，也不再用旧副本。`autoOrganize:false` 时仍报错并提示切到散装目录或先整理。
+- **自测**：`tests/smoke.mjs` 新增 19 条 provenance（旧结果按角色/标题/对话源失效、needRerun、版本保留与恢复、清空）与导入绑定（选中目录就是 `datasetDir`、规范→散装自动切换、后续自动整理跟随新目录、失败不改状态）断言，现 **53 passed, 0 failed**。
+
 ## 1.6.4 — 2026-12-27
 
 - **自动整理为「可分卷全读」的对话 Markdown**：新增 `lib/dialogue_md.js`，把当前数据集里的官方文本自动转成 `01_game_dialogue_md/NN_*.md`（首行篇名 / `【分组】` / `场景 N` / `说话人：正文`）。支持对话分组（主线 / 剧情上下文 / 分组对话）、角色语音、其他角色语音、手机短信、关键词候选、说话人标签命中、纯文本等来源；设定 / 其他资料原样复制到 `02_设定` / `03_其他`。只读原始数据集，不改任何原文件，不调用模型。

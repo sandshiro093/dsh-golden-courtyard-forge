@@ -214,7 +214,7 @@
       const r = await postJSON('/api/import', { dir, mode: S.detectMode })
       if (!r.ok) return toast('❌ ' + (r.error || ''))
       setState(r.state)
-      toast(`已导入语料库：${r.imported} 个文件（${r.detectMode === 'structured' ? '规范目录' : '散装目录'}）；清洗后保留 ${S.recordsTotal} 条片段`)
+      toast(`已导入语料库：${r.imported} 个文件（${r.detectMode === 'structured' ? '规范目录' : '散装目录'}）${r.modeSwitched ? '；所选目录未按规范整理，已保持该路径并切到「散装目录」识别' : ''}；清洗后保留 ${S.recordsTotal} 条片段`)
       render()
     }
     if ($('bPickDataset')) $('bPickDataset').onclick = () => {
@@ -498,7 +498,8 @@
           <span class="spacer"></span>
           <span class="sub">待提炼：${(vol && vol.pending ? vol.pending : []).map((id) => esc(bName(id))).join('、') || '无'} · 已有结果：${(vol && vol.withResult ? vol.withResult : []).map((id) => esc(bName(id))).join('、') || '无'}</span>
         </div>
-        <p class="hint">选好方式后点下方「✦ 开始提炼」：默认跳过已有结果的区块。三个选项随时可切换（运行中不可切换）。分卷全读的覆盖率（逐场笔记覆盖 → 补读后覆盖 → 成稿引用覆盖）会显示在 <b>⑤ 结果</b> 页。</p>
+        ${(vol && Array.isArray(vol.stale) && vol.stale.length) ? `<p class="hint" style="color:#f0a35e">⚠ 以下区块已有旧结果，但不属于当前提炼对象「${esc(tc || st.targetChar || '')}」/ 当前对话源，已计入「待提炼」；开始时会重新提炼，并自动把旧结果存入版本历史：${vol.stale.map((s) => `<b>${esc(bName(s.id))}</b>（${esc(s.reason || '来源已过期')}）`).join('；')}</p>` : ''}
+        <p class="hint">选好方式后点下方「✦ 开始提炼」：只跳过「已有当前提炼对象结果」的区块；已有结果是其他角色或旧对话源生成的，会自动视为待提炼并在重跑前自动保存旧版本。三个选项随时可切换（运行中不可切换）。分卷全读的覆盖率（逐场笔记覆盖 → 补读后覆盖 → 成稿引用覆盖）会显示在 <b>⑤ 结果</b> 页。</p>
       </div>`
     return `<section>
       <h2>④ 运行 <span class="sub">选提炼方式 → 设模型与参数 → 启动提炼（推荐默认：分卷全读 → 引用覆盖率核对 → 补读 → 归并成稿）</span></h2>
@@ -623,11 +624,21 @@
         setState(s.state)
         const path = mode === 'volume' ? '/api/volume' : (mode === 'fast' ? '/api/fast' : '/api/extract')
         const body = ($('modeRedoAll') && $('modeRedoAll').checked) ? { blocks: (S.blocks || []).filter((b) => b.enabled).map((b) => b.id) } : {}
-        let r = await postJSON(path, body)
-        if (r && r.needConfirm) {
-          if (!confirm(r.error || '预计调用次数较多，确定继续？')) { busy = false; render(); return }
-          r = await postJSON(path, Object.assign({}, body, { confirm: true }))
+        const runWithConfirm = async (payload) => {
+          let r = await postJSON(path, payload)
+          if (r && r.needRerun) {
+            if (!confirm(r.error || '启用的区块都已有当前结果。要重跑全部启用区块吗？旧结果会自动存版本。')) return null
+            payload = Object.assign({}, payload, { blocks: r.rerunBlocks || (S.blocks || []).filter((b) => b.enabled).map((b) => b.id) })
+            r = await postJSON(path, payload)
+          }
+          if (r && r.needConfirm) {
+            if (!confirm(r.error || '预计调用次数较多，确定继续？')) return null
+            r = await postJSON(path, Object.assign({}, payload, { confirm: true }))
+          }
+          return r
         }
+        const r = await runWithConfirm(body)
+        if (!r) { busy = false; render(); return }
         if (!r.ok) { toast('❌ ' + (r.error || '')); render(); return }
         setState(r.state); render(); toast((mode === 'volume' ? '🧩 分卷全读' : mode === 'fast' ? '⚡ 取样提取' : '🧱 全量提取') + '任务已开始'); scrollLogBottom()
       } catch (e) { toast('❌ ' + (e && e.message ? e.message : e)) } finally { busy = false }
