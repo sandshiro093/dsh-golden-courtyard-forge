@@ -2,9 +2,9 @@
 
 > DSH 本地插件 · 角色资料提炼工作台（Pro 框架的服务端版）· `dsh-golden-courtyard-forge`
 
-[![CI](https://github.com/guifengyuan/dsh-golden-courtyard-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/guifengyuan/dsh-golden-courtyard-forge/actions/workflows/ci.yml)
+[![CI](https://github.com/sandshiro093/dsh-golden-courtyard-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/sandshiro093/dsh-golden-courtyard-forge/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Latest release](https://img.shields.io/github/v/release/guifengyuan/dsh-golden-courtyard-forge)](https://github.com/guifengyuan/dsh-golden-courtyard-forge/releases)
+[![Latest release](https://img.shields.io/github/v/release/sandshiro093/dsh-golden-courtyard-forge)](https://github.com/sandshiro093/dsh-golden-courtyard-forge/releases)
 
 把一份角色资料数据集（如爱莉希雅官方文本）变成可直接使用的角色素材：**识别数据集（散装目录 / 规范目录两种模式）→ 可选整理成规范目录 → 清洗分块 → 四区块提炼（角色信息 / 原作对话语言模式 / 背景故事 / 角色深度设计；三种方式：🧩 分卷全读（推荐 · 默认）/ ⚡ 取样提取（极速）/ 🧱 全量提取（分块，不推荐））→ 可选质量审核 → 导出 4 份分区 Markdown、SillyTavern 世界书 JSON、角色卡 JSON（chara_card_v2）、全量数据 JSON、证据清单 JSON**（可导出到默认目录，也可自选任意文件夹）。
 
@@ -17,6 +17,8 @@
 | ![运行页三种提炼方式](docs/screenshots/01-run-three-modes.png) | ![分卷全读引用覆盖率](docs/screenshots/02-volume-coverage.png) |
 | **⑥ 导出 · 历史导出记录与自定义目录** | **导出文件预览 · 独立浮层窗口** |
 | ![导出历史记录](docs/screenshots/04-export-history.png) | ![预览窗口](docs/screenshots/03-preview-window.png) |
+| **① 语料 · 打开目录（文件夹浏览器）** | |
+| ![数据集文件夹选择器](docs/screenshots/05-dataset-folder-picker.png) | |
 
 ## 安装
 
@@ -24,7 +26,7 @@
 
 ```powershell
 # 1. 获取代码：git clone，或在 GitHub 页面 / Releases 下载 ZIP 后解压
-git clone https://github.com/guifengyuan/dsh-golden-courtyard-forge.git
+git clone https://github.com/sandshiro093/dsh-golden-courtyard-forge.git
 ```
 
 2. 在 DSH 里安装这个 bundle：让 DSH 的 agent 用 `plugin_manager` 执行 `action: install_bundle, target: "<clone 下来的目录绝对路径>"`；或在终端运行 `dsh plugin install "<目录绝对路径>"`。
@@ -35,7 +37,7 @@ git clone https://github.com/guifengyuan/dsh-golden-courtyard-forge.git
 
 ## 三步上手
 
-1. **① 语料**：填数据集目录 → 用上方滑动开关选识别模式（默认左边「散装目录」）→ 点「扫描识别」。
+1. **① 语料**：填数据集目录（或点输入框旁的「📁 打开目录」在内置文件夹浏览器里选——可上一级 / 前往 / 工作目录 / 用户主目录 / 此电脑 / 当前填写路径 / 新建文件夹，选好后填回输入框）→ 用上方滑动开关选识别模式（默认左边「散装目录」）→ 点「扫描识别」。
    - **左边 · 散装目录（默认）**：不用整理。把 json / txt / md / jsonl / csv / html … 丢进一个文件夹就行，插件递归读取整个目录里所有文本文件，列出文件清单后直接「导入到语料库」。根目录 README.md 视为说明，不进入语料。
    - **右边 · 规范目录**：按「数据集整理说明.md」整理的目录——根目录下最多三个分类文件夹 `01_对话` / `02_设定` / `03_其他`（可选）+ `README.md`；也兼容旧版编号目录（`01_game_dialogue` …）。未按规范时点「整理成规范目录」，它把文本文件**复制**归类到独立副本（`courtyard_forge/organized/01_对话|02_设定|03_其他/…`），原始目录一个字节都不动。
    - **数据集整理说明.md**：卡片里有「下载 / 复制 / 新标签打开」，可以直接发给别人或其他模型照着整理。工作区根目录也放了一份。
@@ -115,8 +117,8 @@ GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在每�
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 guifengyuan
+[MIT](LICENSE) © 2026 sandshiro093
 
 ## 反馈
 
-Bug 报告与功能建议：[GitHub Issues](https://github.com/guifengyuan/dsh-golden-courtyard-forge/issues)。提问时请带上 DSH 版本、插件版本（`GET /api/ping`）与复现步骤；不要贴出你的 API key、个人数据或完整私密语料。
+Bug 报告与功能建议：[GitHub Issues](https://github.com/sandshiro093/dsh-golden-courtyard-forge/issues)。提问时请带上 DSH 版本、插件版本（`GET /api/ping`）与复现步骤；不要贴出你的 API key、个人数据或完整私密语料。

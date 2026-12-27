@@ -121,6 +121,7 @@
         <p class="hint">${modeHint}</p>
         <div class="row">
           <input id="datasetDir" class="grow mono" value="${esc(S.datasetDir || '')}" placeholder="数据集目录的绝对路径">
+          <button id="bPickDataset" class="btn">📁 打开目录</button>
           <button id="bScan" class="btn">扫描识别</button>
           <button id="bOrganize" class="btn">${loose ? '整理成规范目录（可选）' : '整理成规范目录'}</button>
           <button id="bImport" class="btn primary">导入到语料库</button>
@@ -199,6 +200,18 @@
       setState(r.state)
       toast(`已导入语料库：${r.imported} 个文件（${r.detectMode === 'structured' ? '规范目录' : '散装目录'}）；清洗后保留 ${S.recordsTotal} 条片段`)
       render()
+    }
+    if ($('bPickDataset')) $('bPickDataset').onclick = () => {
+      const curDir = $('datasetDir') ? $('datasetDir').value.trim() : ''
+      const start = curDir || S.workspaceDir || (S.settings && S.settings.exportsRoot) || ''
+      openDirPicker(start, {
+        inputId: 'datasetDir',
+        title: '选择数据集文件夹',
+        hint: '进入存有数据文件的文件夹后点右侧按钮；选好后可再点「扫描识别」确认，或直接点「导入到语料库」。',
+        quick: 'dataset',
+        confirmText: '✓ 选择此文件夹',
+        onPick: (p) => toast('已选择数据集目录：' + p + ' — 点「扫描识别」确认，或直接点「导入到语料库」'),
+      })
     }
     const specText = () => (S && S.spec) ? S.spec : ''
     const bSpecDownload = $('bSpecDownload')
@@ -850,19 +863,27 @@
     }
   }
 
-  /* 导出位置选择器：弹窗浏览本机文件夹（GET /api/fs 列目录，POST /api/mkdir 新建子文件夹），选中后填入 #exDir */
-  function openDirPicker(startPath) {
+  /* 文件夹选择器：弹窗浏览本机文件夹（GET /api/fs 列目录，POST /api/mkdir 新建子文件夹）。
+     opts 可选：{ inputId:'填入的输入框', title, hint, quick:'dataset', confirmText, onPick(p) }
+     默认行为 = ⑥ 导出页的「导出位置」（填入 #exDir）；① 语料页的「打开目录」复用它（填入 #datasetDir）。 */
+  function openDirPicker(startPath, opts) {
+    opts = opts || {}
+    const inputId = opts.inputId || 'exDir'
+    const isDataset = opts.quick === 'dataset'
     const old = $('dirPickMask'); if (old) old.remove()
     const mask = document.createElement('div')
     mask.id = 'dirPickMask'; mask.className = 'dirPickMask'
+    const quickBtns = isDataset
+      ? `<span class="sub">快捷：</span><button class="btn small" data-dp="work">工作目录</button><button class="btn small" data-dp="home">用户主目录</button><button class="btn small" data-dp="pc">💻 此电脑</button><button class="btn small" data-dp="cur">当前填写路径</button>`
+      : `<span class="sub">快捷：</span><button class="btn small" data-dp="exroot">默认导出目录</button><button class="btn small" data-dp="work">工作目录</button><button class="btn small" data-dp="home">用户主目录</button><button class="btn small" data-dp="pc">💻 此电脑</button>`
     mask.innerHTML = `<div class="dirPickBox">
-      <div class="cardHead"><h3>选择导出文件夹</h3><span class="spacer"></span><button class="btn small" id="dpClose">✕ 关闭</button></div>
+      <div class="cardHead"><h3>${esc(opts.title || '选择导出文件夹')}</h3><span class="spacer"></span><button class="btn small" id="dpClose">✕ 关闭</button></div>
       <div class="row"><button class="btn small" id="dpUp">↑ 上一级</button><input id="dpInput" class="grow mono" placeholder="输入文件夹路径后按 Enter 跳转"><button class="btn small" id="dpGo">前往</button></div>
-      <div class="row" style="margin-top:8px"><span class="sub">快捷：</span><button class="btn small" data-dp="exroot">默认导出目录</button><button class="btn small" data-dp="work">工作目录</button><button class="btn small" data-dp="home">用户主目录</button><button class="btn small" data-dp="pc">💻 此电脑</button></div>
+      <div class="row" style="margin-top:8px">${quickBtns}</div>
       <div class="dirPickPath mono" id="dpPath">读取中…</div>
       <div class="dirPickList" id="dpList"></div>
       <div class="row" style="margin-top:8px"><input id="dpNewName" placeholder="在此新建子文件夹，名字…"><button class="btn small" id="dpNew">＋ 新建文件夹</button></div>
-      <div class="row" style="margin-top:10px"><span class="sub">进入要导出的文件夹后点右侧按钮；导出的文件会直接放在这个文件夹里。</span><span class="spacer"></span><button class="btn primary" id="dpPick">✓ 选择此文件夹</button></div>
+      <div class="row" style="margin-top:10px"><span class="sub">${esc(opts.hint || '进入要导出的文件夹后点右侧按钮；导出的文件会直接放在这个文件夹里。')}</span><span class="spacer"></span><button class="btn primary" id="dpPick">${esc(opts.confirmText || '✓ 选择此文件夹')}</button></div>
     </div>`
     document.body.appendChild(mask)
     let cur = { ok: false, path: '', parent: '', dirs: [] }
@@ -891,6 +912,7 @@
       if (kind === 'work') return load(S.workspaceDir || '')
       if (kind === 'home') return load(osHomeHint || '')
       if (kind === 'pc') return load(pcPath || '')
+      if (kind === 'cur') { const inp = $(inputId); return load((inp && inp.value.trim()) || S.workspaceDir || osHomeHint || '') }
     }
     let osHomeHint = '', pcPath = ''
     mask.querySelectorAll('[data-dp]').forEach((b) => { b.onclick = () => quick(b.dataset.dp) })
@@ -906,17 +928,23 @@
       $('dpNewName').value = ''
       load(r.path)
     }
-    $('dpPick').onclick = () => { if (cur.path) { const inp = $('exDir'); if (inp) inp.value = cur.path; close(); toast('已选择导出文件夹：' + cur.path + '（保存或导出后生效）') } }
+    $('dpPick').onclick = () => {
+      if (!cur.path) return
+      const inp = $(inputId); if (inp) inp.value = cur.path
+      close()
+      if (typeof opts.onPick === 'function') opts.onPick(cur.path)
+      else toast('已选择导出文件夹：' + cur.path + '（保存或导出后生效）')
+    }
     $('dpClose').onclick = close
     mask.onclick = (ev) => { if (ev.target === mask) close() }
     ;(async () => {
-      // 首次打开：优先用输入框里已有的路径；否则从默认导出目录开始
+      // 首次打开：优先用输入框里已有的路径；否则导出位置从默认导出目录、数据集从工作目录开始
       const st = S.settings || {}
       let p = String(startPath || '').trim()
-      if (!p) p = st.exportsRoot || ''
+      if (!p) p = isDataset ? (S.workspaceDir || '') : (st.exportsRoot || '')
       const j = await getJSON('/api/fs?path=' + encodeURIComponent(p))
       if (j && j.ok) { osHomeHint = j.home || ''; pcPath = j.drives ? j.path || '__drives__' : ''; show(j) }
-      else if (p) { const j2 = await getJSON('/api/fs?path=' + encodeURIComponent(st.exportsRoot || '')); if (j2 && j2.ok) { osHomeHint = j2.home || ''; show(j2) } else show(j) }
+      else if (p) { const fb = isDataset ? (S.workspaceDir || '') : (st.exportsRoot || ''); const j2 = await getJSON('/api/fs?path=' + encodeURIComponent(fb)); if (j2 && j2.ok) { osHomeHint = j2.home || ''; show(j2) } else show(j) }
       else show(j)
     })()
   }

@@ -16,3 +16,6 @@ Thumbs.db
 tests/.tmp/
 .cache/
 coverage/
+
+# 本机交接笔记（含本机路径，不入库）
+HANDOVER.md
