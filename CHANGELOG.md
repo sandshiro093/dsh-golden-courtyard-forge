@@ -1,6 +1,14 @@
-﻿# 更新日志
+# 更新日志
 
 版本号遵循语义化版本（主版本.次版本.修订号）。完整设计与接口说明见 [docs/DETAIL.md](./docs/DETAIL.md) 的「版本」一节。
+
+## 1.7.0 — 2026-12-27
+
+- **角色其他称呼 / 别名联想（同一角色的不同名字不再漏读）**：角色在剧情里可能以不同身份名、化名、昵称出现（如昔涟的「德谬歌」「迷迷」）。④ 运行页「提炼对象」下新增「其他称呼（别名）」输入框（`#fTargetAliases`）、**「🌐 联网联想其他称呼」**（`#bGenAliases`）与「保存其他称呼」（`#bSaveAliases`）。联想由 `POST /api/aliases/generate` 完成：先取当前对话里的疑似称呼线索，再联网检索 Fandom 社区 wiki（MediaWiki API：搜索角色条目 → 抓取 wikitext → 单独抽取「信息栏字段」中的真名 / 称号 / 形态 / 种族 → 按 `<主条目> lore` 再找第一个相关形态条目）并用 Bing RSS 作为缺页补充；网页线索与模型知识一起生成 JSON 候选并填入输入框，**不会自动保存**——可手动修改后保存。联网访问会读取环境变量或 Windows 系统代理（WinINET 注册表 `ProxyEnable/ProxyServer`，无 scheme 自动补 `http://`），使用 DSH 自带的 undici `ProxyAgent`；返回 `webDebug` 便于排查（`cuesOnly:true` 可只返回网页线索、不调用模型）。保存接口 `POST /api/config {targetChar, targetAliases:[...]}`（也接受 `aliases`）把别名写入 `state.aliasMap[本名]`，`/api/state.settings.targetAliases` 与 `aliasMap` 下发；最多 12 个、每个 ≤ 12 字，去引号、排除本名、忽略大小写去重。
+- **别名实测（昔涟）**：联网联想返回 12 个候选（`Cyrene / Mem / 迷迷 / Demiurge / 德谬歌 / PhiLia093 / Elysiae / Little Memmy / Pink Puppy / 粉色松鼠 / Sacred Beast / Flawless Ego`），人工筛选保存 `德谬歌 / 迷迷 / PhiLia093` 后，`state.volume.targetMatched` 与该对话源的命中场景数由 **233 → 415**（542 场中）。
+- **别名全程生效**：保存后 `lib/util.js` 的 `normalizeAliasList` / `parseAliasSuggestion` / `targetFocusText` / `targetStatsFor`、`lib/fast.js` 的 `pickFastScenes` / `buildFastPrompt`、`lib/volume.js` 的 `volumePlanFor` / `buildVolumeNotePrompt` / `buildSupplementPrompt` / `buildMergePrompt`、`lib/pro.js` 的 `blockPrompt` / `auditPrompt` 都把别名当作同一角色：别名说话人的台词与提及计入目标命中，抽样 / 分卷覆盖这些场景，全部提示词加入「同一角色的其他称呼 / 别名……统一归属到本名，不要当作无关他人」的约束。别名只扩大剧情命中，不参与 `{{char}}` 占位符替换；`/api/state.volume|fast` 的 `targetMatched` 含别名命中，`targetAliases` 随状态与 run meta 记录。
+- **默认区块**：已核对当前四个区块与 `lib/pro.js` 的 `DEFAULT_BLOCKS` 完全一致（1.6.9 已同步为默认），本次无需再改默认值。
+- **自测**：`tests/smoke.mjs` 新增 11 条别名相关断言（规范化 / 模型候选解析 / 统计 / 抽样 / 各类提示词 / 引擎保存·更新·持久化·清除），现 **94 passed / 0 failed**。
 
 ## 1.6.9 — 2026-12-27
 

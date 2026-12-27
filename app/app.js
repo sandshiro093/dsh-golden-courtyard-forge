@@ -20,6 +20,9 @@
   let toastTimer = null
   let busy = false
   let autoOrganizing = false
+  let aliasBusy = false
+  let aliasDraft = null
+  let aliasNote = ''
   let pvLayer = null          // 预览浮层容器（挂在 body 下，不受 #main 重绘影响）
   let pvZ = 60                // 预览窗口层级递增
   let pvOpen = []             // 当前打开的预览窗口 [{el,dir,file,content,title}]
@@ -58,7 +61,8 @@
       st.lastOutputs ? st.lastOutputs.generatedAt : '', Object.keys(st.results || {}).length, JSON.stringify(st.resultsInfo || {}),
       (st.exportHistory || []).map((e) => e.runId + '@' + e.generatedAt + ':' + (e.files || []).length).join(','),
       st.detection ? st.detection.isOrganized : '', st.detection ? st.detection.kind : '', st.detection ? st.detection.ready : '', st.detectMode, st.datasetDir, st.settings ? st.settings.provider : '', st.settings ? st.settings.model : '',
-      st.settings ? st.settings.runMode : '', st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched, (st.volume.volumes || []).length].join('/') : '',
+      st.settings ? st.settings.runMode : '', st.settings ? st.settings.reasoningEffort : '', st.settings ? (st.settings.targetChar || '') + '/' + ((st.settings.targetAliases) || []).join(',') : '',
+st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched, (st.volume.volumes || []).length].join('/') : '',
       st.volume ? ['V', st.volume.available ? 1 : 0, st.volume.usingReady ? 1 : 0, st.volume.mdDir || '', (st.volume.ready && st.volume.ready.usable) ? 1 : 0].join('/') : 'V/0',
       st.fast ? ['F', st.fast.available ? 1 : 0, st.fast.usingReady ? 1 : 0, st.fast.scenes || 0].join('/') : 'F/0',
       st.volumeReport ? JSON.stringify([st.volumeReport.runId, (st.volumeReport.blocks || []).map((c) => [c.block, c.noteCovered, c.finalNoteCovered, c.finalCovered, c.supplementCalls])]) : '',
@@ -496,15 +500,24 @@
     const fastAvail = !!(fast && fast.available)
     const smp = (k) => (fast && fast.samples && fast.samples[k]) ? fast.samples[k] : null
     const tc = (st.targetChar || '').trim()
+    const savedAliases = Array.isArray(st.targetAliases) ? st.targetAliases : []
+    const aliasValue = aliasDraft !== null ? aliasDraft : savedAliases.join('、')
+    const aliasHintText = aliasNote || (aliasBusy ? '正在联网检索并请模型联想其他称呼…' : '同一角色在剧情中的化名、身份名、昵称（例如昔涟的「迷迷」「德缪歌」）都可以填在这里：分卷全读的说话人 / 正文命中、极速抽样都会把它们算作该角色。可以由模型联网联想生成候选，再手动修改并保存；保存后重新提炼才会生效。最多 12 个、每个不超过 12 个字。')
     const targetCard = `<div class="card">
         <div class="cardHead"><h3>🎯 提炼对象（角色名）</h3><span class="pill ${tc ? 'ok' : 'warn'}">${tc ? '当前：' + esc(tc) : '未填写'}</span></div>
         <div class="row">
           <input id="fTargetChar" class="grow" style="max-width:320px" value="${esc(st.targetChar || '')}" placeholder="例如：爱莉希雅" maxlength="60">
           <button id="bSaveTarget" class="btn">保存提炼对象</button>
           <span class="spacer"></span>
-          <span class="sub">${fastAvail ? `对话中匹配到 ${esc(fast.targetMatched || 0)} / ${esc(fast.scenes)} 场（其本人说话或正文提及）` : ''}</span>
+          <span class="sub">${fastAvail ? `对话中匹配到 ${esc(fast.targetMatched || 0)} / ${esc(fast.scenes)} 场（本名${savedAliases.length ? ' + 其他称呼' : ''}的说话或正文提及）` : ''}</span>
         </div>
-        <p class="hint">所有区块要点里的 <b>{{char}}</b> 都会替换成这里的名字，各区块只以该角色为中心提取：其他角色的设定、经历、能力、台词只能作为「与 ${tc ? esc(tc) : '该角色'} 的关系 / 对方的态度 / 对其影响」的证据并注明归属，绝不能写成该角色本人的；与 ${tc ? esc(tc) : '该角色'} 无关的他人内容直接省略。极速模式的抽样也按这个名字重新计算（换名字后抽样场数与字数会变）。保存后，导出名与世界书关键词如果仍是默认/跟随状态，会一并改成新角色名；如为空则拒绝开始提炼。</p>
+        <div class="row" style="margin-top:8px">
+          <input id="fTargetAliases" class="grow" style="max-width:520px" value="${esc(aliasValue)}" placeholder="其他称呼（可选），用顿号或逗号分隔，例如：迷迷、德缪歌" maxlength="400">
+          <button id="bGenAliases" class="btn" ${aliasBusy ? 'disabled' : ''}>${aliasBusy ? '⏳ 联网联想中…' : '🌐 联网联想其他称呼'}</button>
+          <button id="bSaveAliases" class="btn">保存其他称呼</button>
+        </div>
+        <p class="hint" id="aliasesHint">${esc(aliasHintText)}</p>
+        <p class="hint">所有区块要点里的 <b>{{char}}</b> 都会替换成上面的本名；「其他称呼」不参与替换，只用于在对话里把同一角色的不同名字（化名 / 身份名 / 昵称）也算作命中。各区块只以该角色为中心提取：其他角色的设定、经历、能力、台词只能作为「与 ${tc ? esc(tc) : '该角色'} 的关系 / 对方的态度 / 对其影响」的证据并注明归属，绝不能写成该角色本人的；与 ${tc ? esc(tc) : '该角色'} 无关的他人内容直接省略。极速模式的抽样也按这个名字重新计算（换名字后抽样场数与字数会变）。保存后，导出名与世界书关键词如果仍是默认/跟随状态，会一并改成新角色名；如为空则拒绝开始提炼。</p>
       </div>`
     const modeCard = `<div class="card modeCard">
         <div class="cardHead"><h3>🧭 提炼方式（三选一）</h3><span class="pill ${runMode === 'volume' ? 'ok' : (runMode === 'fast' ? 'pink' : 'warn')}">${runMode === 'volume' ? '当前：分卷全读（推荐 · 默认）' : runMode === 'fast' ? '当前：取样提取（极速）' : '当前：全量提取（不推荐）'}</span></div>
@@ -633,10 +646,46 @@
     }
     if ($('bSaveTarget')) $('bSaveTarget').onclick = async () => {
       const v = $('fTargetChar') ? $('fTargetChar').value.trim() : ''
-      const r = await postJSON('/api/config', { targetChar: v })
+      const rawA = $('fTargetAliases') ? $('fTargetAliases').value : ''
+      const listA = rawA.split(/[,，、;；\n]+/).map((x) => x.trim()).filter(Boolean)
+      const r = await postJSON('/api/config', { targetChar: v, targetAliases: listA })
       if (!r.ok) return toast('❌ ' + (r.error || ''))
       setState(r.state)
+      aliasDraft = null; aliasNote = ''
       toast(v ? '提炼对象已保存：' + v : '已清空提炼对象（填写后才能开始提炼）')
+      render()
+    }
+    if ($('fTargetAliases')) $('fTargetAliases').oninput = (e) => { aliasDraft = e.target.value; aliasNote = '' }
+    if ($('bGenAliases')) $('bGenAliases').onclick = async () => {
+      if (aliasBusy) return
+      const target = $('fTargetChar') ? $('fTargetChar').value.trim() : ''
+      if (!target) return toast('请先填写提炼对象（角色名）')
+      aliasBusy = true; render()
+      try {
+        if (target !== ((S.settings || {}).targetChar || '')) {
+          const r0 = await postJSON('/api/config', { targetChar: target })
+          if (!r0.ok) return toast('❌ ' + (r0.error || ''))
+          setState(r0.state); aliasDraft = null
+        }
+        toast('🌐 正在联网检索并请模型联想其他称呼…')
+        const r = await postJSON('/api/aliases/generate', { targetChar: target })
+        if (!r || !r.ok) return toast('❌ ' + ((r && r.error) || '联想失败'))
+        aliasDraft = (r.aliases || []).join('、')
+        const wn = (r.web && r.web.note) || ''
+        aliasNote = '候选已生成，请检查后修改并点「保存其他称呼」；未保存不会生效。' + (wn ? ' ' + wn : '')
+        toast('已生成 ' + (r.aliases || []).length + ' 个候选其他称呼' + (r.web && r.web.ok ? '（已联网参考）' : '（联网无结果，按模型知识）') + '，请核对后保存')
+      } catch (e) { toast('❌ ' + ((e && e.message) || e)) } finally { aliasBusy = false; render() }
+    }
+    if ($('bSaveAliases')) $('bSaveAliases').onclick = async () => {
+      const target = $('fTargetChar') ? $('fTargetChar').value.trim() : ((S.settings || {}).targetChar || '')
+      if (!target) return toast('请先填写提炼对象（角色名）')
+      const raw = $('fTargetAliases') ? $('fTargetAliases').value : ''
+      const list = raw.split(/[,，、;；\n]+/).map((x) => x.trim()).filter(Boolean)
+      const r = await postJSON('/api/config', { targetChar: target, targetAliases: list })
+      if (!r.ok) return toast('❌ ' + (r.error || ''))
+      setState(r.state); aliasDraft = null; aliasNote = ''
+      const saved = (r.state && r.state.settings && r.state.settings.targetAliases) || []
+      toast('其他称呼已保存：' + (saved.join('、') || '（无）') + '；重新提炼后按新称呼匹配')
       render()
     }
     document.querySelectorAll('input[name="runMode"]').forEach((el) => { el.onchange = async () => {

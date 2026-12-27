@@ -8,12 +8,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { datasetSpecMarkdown, datasetSummaryText, detectDataset, pendingDetection } from '../lib/scan.js'
-import { DEFAULT_BLOCKS, DEFAULT_OPTIONS, cleanString } from '../lib/pro.js'
-import { buildVolumes, citedSceneIds, packMissingScenes } from '../lib/volume.js'
-import { FAST_TUNING, targetStatsFor, parseDialogueScenes } from '../lib/fast.js'
+import { DEFAULT_BLOCKS, DEFAULT_OPTIONS, cleanString, blockPrompt, auditPrompt } from '../lib/pro.js'
+import { buildVolumes, citedSceneIds, packMissingScenes, buildVolumeNotePrompt, buildSupplementPrompt, buildMergePrompt } from '../lib/volume.js'
+import { FAST_TUNING, targetStatsFor, parseDialogueScenes, pickFastScenes, buildFastPrompt } from '../lib/fast.js'
 import { callLLM, callLLMWithRetry, parseJsonLoose, normalizeReasoningEffort, pickReasoningEffort, resolveRouteReasoning, listModelCatalog } from '../lib/llm.js'
 import * as engine from '../lib/engine.js'
 import { organizeForVolume } from '../lib/dialogue_md.js'
+import { normalizeAliasList, targetFocusText, parseAliasSuggestion } from '../lib/util.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const pkg = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8'))
@@ -402,6 +403,55 @@ await callLLM(sCtx, { provider: 'p', model: 'm', reasoningEffort: 'off' }, { sys
 await callLLM(sCtx, { provider: 'p', model: 'm', reasoningEffort: 'auto' }, { system: 's', user: 'u', maxTokens: 100 })
 await callLLM(sCtx, { provider: 'p', model: 'm' }, { system: 's', user: 'u', maxTokens: 100 })
 check('callLLM passes explicit/route reasoningEffort to llm.stream and never forwards auto', streamOpts[0].reasoningEffort === 'off' && !('reasoningEffort' in streamOpts[1]) && !('reasoningEffort' in streamOpts[2]))
+
+// 12) 角色其他称呼（别名）：规范化 / 模型建议解析 / 匹配 / 抽样 / 提示词 / 引擎保存
+const normAliases = normalizeAliasList('昔涟', ['迷迷', ' 德缪歌 ', '昔涟', '迷迷', '"昔涟"', 'MIMI', 'mimi', '   ', '这是一个超过十二个字长度的称呼会被截断'])
+const manyAliases = normalizeAliasList('本名', Array.from({ length: 20 }, (_, i) => '别称' + i))
+check('normalizeAliasList trims, dedupes case-insensitively, drops canonical name, caps 12 items x 12 chars', normAliases[0] === '迷迷' && normAliases[1] === '德缪歌' && normAliases[2] === 'MIMI' && normAliases.every(x => x !== '昔涟' && x.length <= 12) && manyAliases.length === 12, JSON.stringify(normAliases))
+const suggested = parseAliasSuggestion('好的，候选如下：\n```json\n["德缪歌", "迷迷", "迷迷"]\n```')
+const suggested2 = parseAliasSuggestion('别名列表：\n{"aliases":["德缪歌","Cyrene"]}')
+check('parseAliasSuggestion reads JSON arrays / {"aliases":[...]} from model replies', suggested.join(',') === '德缪歌,迷迷,迷迷' && suggested2.join(',') === '德缪歌,Cyrene', JSON.stringify(suggested))
+const focusWithAlias = targetFocusText('昔涟', ['迷迷', '德缪歌'])
+check('targetFocusText adds a merge-attribution rule for aliases', focusWithAlias.includes('同一角色的其他称呼 / 别名：迷迷、德缪歌') && focusWithAlias.includes('不要当作无关他人') && targetFocusText('', ['迷迷']) === '')
+const statAlias = targetStatsFor({ speakerStats: new Map([['德缪歌', { lines: 2, chars: 10 }], ['迷迷', { lines: 1, chars: 5 }]]), text: '昔涟：德缪歌与迷迷' }, '昔涟', ['德缪歌', '迷迷'])
+const statNoAlias = targetStatsFor({ speakerStats: new Map([['德缪歌', { lines: 2, chars: 10 }], ['迷迷', { lines: 1, chars: 5 }]]), text: '昔涟：德缪歌与迷迷' }, '昔涟')
+check('targetStatsFor counts alias speakers and mentions', statAlias.lines === 3 && statAlias.chars === 15 && statAlias.mentions === 3 && statNoAlias.lines === 0 && statNoAlias.mentions === 1, JSON.stringify({ statAlias, statNoAlias }))
+const wsAlias = fs.mkdtempSync(path.join(os.tmpdir(), 'courtyard-alias-'))
+try {
+  const aliasDataset = path.join(wsAlias, 'dataset')
+  fs.mkdirSync(path.join(aliasDataset, '01_game_dialogue_md'), { recursive: true })
+  fs.writeFileSync(path.join(aliasDataset, '01_game_dialogue_md', '01_记忆.md'), ['记忆的碎片', '【往世乐土】', '场景 1', '德缪歌：我会记得你。', '迷迷：不要害怕。', '路人：你好。', '', '场景 2', '路人：今天天气不错。'].join('\n'))
+  const aScenes = parseDialogueScenes(aliasDataset)
+  const pickNo = pickFastScenes(aScenes, 'dialogue', 4000, '昔涟')
+  const pickWith = pickFastScenes(aScenes, 'dialogue', 4000, '昔涟', ['迷迷', '德缪歌'])
+  check('pickFastScenes includes scenes spoken by aliases (dialogue sampling)', aScenes.length === 2 && pickNo.pool === 0 && pickWith.pool === 1 && pickWith.picked.length === 1 && pickWith.aliases.join(',') === '迷迷,德缪歌', JSON.stringify({ aScenes: aScenes.length, pickNo: pickNo.pool, pickWith: pickWith.pool, aliases: pickWith.aliases }))
+  const profBlock = DEFAULT_BLOCKS.find(b => b.id === 'profile')
+  const fPrompt = buildFastPrompt(profBlock, pickWith.picked, { kind: 'profile', targetChar: '昔涟', targetAliases: ['迷迷', '德缪歌'] })
+  const bPrompt = blockPrompt(profBlock, 'merge', 1, 1, { targetChar: '昔涟', targetAliases: ['迷迷', '德缪歌'] })
+  const aPrompt = auditPrompt('# 候选', { targetChar: '昔涟', targetAliases: ['迷迷', '德缪歌'] })
+  const vNote = buildVolumeNotePrompt(profBlock, { vol: { no: 1, title: '记忆的碎片', scenes: [aScenes[0]], chars: aScenes[0].chars }, totalVols: 1, totalScenes: 2, targetChar: '昔涟', targetAliases: ['迷迷', '德缪歌'] })
+  const vSupp = buildSupplementPrompt(profBlock, { scenes: [aScenes[0]], round: 1, part: 1, parts: 1, totalScenes: 2, targetChar: '昔涟', targetAliases: ['迷迷', '德缪歌'] })
+  const vMerge = buildMergePrompt(profBlock, { kind: 'profile', notes: [], totalScenes: 2, totalChars: 500, coverage: {}, targetChar: '昔涟', targetAliases: ['迷迷', '德缪歌'] })
+  const aliasRule = '同一角色的其他称呼 / 别名：迷迷、德缪歌'
+  check('fast / chunk / audit / volume note / supplement prompts all carry alias attribution rules', fPrompt.user.includes(aliasRule) && bPrompt.includes(aliasRule) && aPrompt.includes('已知 昔涟 的其他称呼 / 别名：迷迷、德缪歌') && JSON.stringify(vNote).includes(aliasRule) && JSON.stringify(vSupp).includes(aliasRule))
+  check('volume merge prompt carries alias attribution rules', JSON.stringify(vMerge).includes('原文里也可能以 迷迷、德缪歌 等称呼出现'))
+  const aliasCtx = { get() { return undefined }, effect() {}, tools: { register() {} } }
+  const engAlias = engine.createEngine(aliasCtx, { workspaceDir: wsAlias })
+  const ac1 = await engAlias.apiConfig({ dir: aliasDataset, mode: 'loose', targetChar: '昔涟', targetAliases: ['迷迷', '德缪歌', '昔涟', '迷迷'] })
+  let ast = engAlias.apiState()
+  check('apiConfig saves normalized targetAliases and volumeInfo counts alias-matched scenes', ac1.ok === true && ast.settings.targetChar === '昔涟' && ast.settings.targetAliases.join(',') === '迷迷,德缪歌' && ast.aliasMap['昔涟'].join(',') === '迷迷,德缪歌' && ast.volume.targetMatched === 1, JSON.stringify({ ok: ac1.ok, error: ac1.error, aliases: ast.settings.targetAliases, map: ast.aliasMap, matched: ast.volume.targetMatched, avail: ast.volume.available }))
+  await engAlias.apiConfig({ targetAliases: ['德缪歌'] })
+  ast = engAlias.apiState()
+  check('apiConfig without targetChar updates aliases of the current target', ast.settings.targetChar === '昔涟' && ast.settings.targetAliases.join(',') === '德缪歌')
+  const engAlias2 = engine.createEngine(aliasCtx, { workspaceDir: wsAlias })
+  let ast2 = engAlias2.apiState()
+  check('saved aliases survive an engine reload (persisted in state.json)', ast2.settings.targetAliases.join(',') === '德缪歌' && ast2.volume.targetMatched === 1)
+  await engAlias2.apiConfig({ targetAliases: [] })
+  ast2 = engAlias2.apiState()
+  check('clearing targetAliases removes alias-based scene matches', ast2.settings.targetAliases.length === 0 && ast2.volume.targetMatched === 0)
+} finally {
+  try { fs.rmSync(wsAlias, { recursive: true, force: true }) } catch {}
+}
 
 console.log(`\n${pass} passed, ${fail} failed`)
 if (fail) process.exit(1)
