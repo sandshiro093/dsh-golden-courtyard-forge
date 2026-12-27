@@ -2,6 +2,11 @@
 
 版本号遵循语义化版本（主版本.次版本.修订号）。完整设计与接口说明见 [docs/DETAIL.md](./docs/DETAIL.md) 的「版本」一节。
 
+## 1.6.6 — 2026-12-27
+
+- **修复模型报错被显示为 `[object Object]`**：`lib/llm.js` 的 `callLLM` 在模型流没有正文时读取结束原因 `finish.reason`；遇到 DSH 的错误结构 `{kind:'error', failure:{code,message}}` 时改为输出 `error: <code>: <message>`（例如 `error: AUTH: 401 ...`），不再把对象直接拼进错误提示。成功路径（拼接 `text-delta`、返回 `{text, finishReason, ms}`）不变。
+- **自测**：`tests/smoke.mjs` 新增 3 条断言（用假的 `ctx.llm.stream`，不调用真实模型）：错误 finish 输出 code/message 且不含 `[object Object]`；普通对象 finish 序列化为 JSON；`text-delta` 正常路径不受影响。现 **56 passed, 0 failed**。
+
 ## 1.6.5 — 2026-12-27
 
 - **修复「开始提炼提示已有结果」**：分卷全读 / 取样提取现在为每个区块的结果记录来源 `{targetChar, sourceKind, sourceKey(=对话 Markdown 路径+文件大小/mtime), mdDir, mode, runId, at}`（`results.json` 的 `provenance`，随 `state.resultProvenance` 下发）。只有「提炼对象 + 对话源」都匹配的结果才算已有结果并被跳过；旧角色（如爱莉希雅）或旧对话源 / 旧语料分块生成的结果在运行页标为 **过期结果**，自动计入「待提炼」，开始后重新提取（旧结果在覆盖前自动存入版本历史）。升级前没有来源记录的旧结果按首行标题里的角色名判断是否属于当前对象。

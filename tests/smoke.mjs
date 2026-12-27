@@ -11,7 +11,7 @@ import { datasetSpecMarkdown, datasetSummaryText, detectDataset, pendingDetectio
 import { DEFAULT_BLOCKS, DEFAULT_OPTIONS, cleanString } from '../lib/pro.js'
 import { buildVolumes, citedSceneIds, packMissingScenes } from '../lib/volume.js'
 import { FAST_TUNING, targetStatsFor, parseDialogueScenes } from '../lib/fast.js'
-import { parseJsonLoose } from '../lib/llm.js'
+import { callLLM, parseJsonLoose } from '../lib/llm.js'
 import * as engine from '../lib/engine.js'
 import { organizeForVolume } from '../lib/dialogue_md.js'
 
@@ -45,6 +45,22 @@ check('dataset spec contains canonical dirs', spec.includes('01_对话') && spec
 check('clean removes fence', !cleanString('```json\n{"a":1}\n```').includes('```'))
 check('cleanString returns string', typeof cleanString('hello world') === 'string')
 check('parseJsonLoose handles noise', parseJsonLoose('前言 {"a":1,"b":[2,3]} 后记')?.a === 1)
+
+// 4b) callLLM：模型返回 finish 错误对象/普通对象时的可读错误与正常文本路径
+const fakeLLM = (chunks) => ({ get: (name) => name === 'llm' ? { stream: async function* () { for (const c of chunks) yield c } } : undefined })
+const callFake = async (chunks) => {
+  try {
+    return { ok: true, value: await callLLM(fakeLLM(chunks), { provider: 'minimax', model: 'MiniMax-M3.1-Flash' }, { system: 's', user: 'u', label: '测试', timeoutMs: 1000 }) }
+  } catch (error) {
+    return { ok: false, message: error.message }
+  }
+}
+const authFail = await callFake([{ type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH', message: '401 invalid api key' } } }])
+check('callLLM surfaces finish error code and message', authFail.ok === false && authFail.message.includes('AUTH') && authFail.message.includes('401 invalid api key') && !authFail.message.includes('[object Object]'), authFail.message)
+const objectFinish = await callFake([{ type: 'finish', reason: { kind: 'max-tokens', detail: 'limit' } }])
+check('callLLM serializes non-error object finish reason', objectFinish.ok === false && objectFinish.message.includes('"kind":"max-tokens"') && !objectFinish.message.includes('[object Object]'), objectFinish.message)
+const textOk = await callFake([{ type: 'text-delta', text: '你好' }, { type: 'finish', reason: { kind: 'stop' } }])
+check('callLLM still collects text deltas and finish reason', textOk.ok === true && textOk.value.text === '你好' && textOk.value.finishReason?.kind === 'stop', JSON.stringify(textOk.value))
 
 // 5) 分卷全读：切卷不跨文件 / 引用覆盖核对
 const mk = (n, file, chars = 100) => ({ id: 'S' + String(n).padStart(4, '0'), no: n, file, fileTitle: file, file: file, group: 'g', sceneNo: n, chars, text: 'x' })
