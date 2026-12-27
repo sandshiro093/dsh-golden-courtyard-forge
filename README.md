@@ -28,7 +28,7 @@ git clone https://github.com/guifengyuan/dsh-golden-courtyard-forge.git
 ```
 
 2. 在 DSH 里安装这个 bundle：让 DSH 的 agent 用 `plugin_manager` 执行 `action: install_bundle, target: "<clone 下来的目录绝对路径>"`；或在终端运行 `dsh plugin install "<目录绝对路径>"`。
-3. 生效后：侧栏出现 **黄金庭院工坊**；也可以直接用浏览器打开 **http://127.0.0.1:38920/**（默认端口，被占用时自动递增，以界面 / `status` 返回的 `webUrl` 为准）。
+3. 生效后：侧栏出现 **黄金庭院工坊**；也可以直接用浏览器打开 http://127.0.0.1:38920/ （默认端口，被占用时自动递增，以界面 / `status` 返回的 `webUrl` 为准）。
 4. 不要同时启用旧的 `dsh-elysia-forge`（爱莉希雅工坊）：它默认也占用 38920 端口。
 
 > 本仓库只包含插件代码与文档。你的数据集、语料、提炼结果、导出文件都留在本机工作区的 `courtyard_forge/` 里，不会被提交或上传。
