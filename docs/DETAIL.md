@@ -41,6 +41,7 @@ dsh-golden-courtyard-forge/
   lib/engine.js            引擎：状态、语料、API、HTTP 服务、任务调度、导出
   lib/pro.js               从 Pro 移植的清洗 / 解析 / 分块 / 提示词与四区块定义
   lib/scan.js              数据集识别与整理（detectDataset / organizeDataset）
+  lib/dialogue_md.js       自动整理为可分卷全读的对话 Markdown（organizeForVolume / convertDialogueSource / readVolumeReadyManifest）
   lib/llm.js               ctx.llm 模型目录与流式调用、JSON 容错解析
   lib/util.js              小工具（TEXT_EXT、walkFiles、writeJson…）
   locale/zh.json|en.json   插件标题与侧栏文案
@@ -57,6 +58,7 @@ dsh-golden-courtyard-forge/
 | 路径 | 内容 |
 | --- | --- |
 | `organized/` | 整理成规范目录的副本（`01_对话` / `02_设定` / `03_其他` + `README.md` + `.courtyard-forge/manifest.json`） |
+| `volume_ready/` | 自动整理成可分卷全读的对话 Markdown（v1.6.4）：`01_game_dialogue_md/NN_*.md`、`02_设定/`、`03_其他/`、`README.md`、`.courtyard-forge/volume_manifest.json`（记录 `sourceDir` 绑定来源） |
 | `corpus/` + `corpus_manifest.json` | 导入的语料库（每个文件一份文本副本） |
 | `state.json` | 设置（数据集目录、区块、清洗选项、导出选项、模型选择、端口…） |
 | `results.json` | 各区块当前结果 + 版本历史 + 运行历史 |
@@ -78,12 +80,13 @@ dsh-golden-courtyard-forge/
 | POST | `/api/config` | 保存设置 / 区块 / 清洗选项 / 重置区块；也可 `{dir, detectMode:'loose'\|'structured'}` 切换目录与识别模式 |
 | POST | `/api/scan` `{dir, mode?}` | 识别某个目录（不改状态）；`mode` 缺省用当前 `detectMode` |
 | POST | `/api/organize` `{dir, mode?}` | 整理成规范目录（复制，不动原文件）；成功后可自动把状态切到 `structured` 并指向整理后的目录 |
+| POST | `/api/organize-volume` `{}` | **v1.6.4**：把当前 `datasetDir` 自动整理成可分卷全读的对话 Markdown（输出到 `courtyard_forge/volume_ready/`，不改原始数据集，不调用模型，不改变 `datasetDir`）。返回 `{ok,organizedDir,dialogueDir,sourceDir,mdFiles,sourceFiles,scenes,chars,copied,skipped,summary,elapsedMs,state}`；失败返回 `{ok:false,error}` |
 | POST | `/api/import` `{dir, mode?,autoOrganize}` | 将目录导入语料库：散装目录直接导入；规范目录未整理时先自动整理（`autoOrganize:false` 则报错） |
 | POST | `/api/ingest` `{files:[{name,raw}]}` | 直接上传文本到语料库 |
 | POST | `/api/corpus/clear` | 清空语料库 |
 | POST | `/api/extract` `{confirm?}` | 启动提炼（分块全量模式；语料很大时首次会返回 `needConfirm`） |
 | POST | `/api/fast` `{blocks?,provider?,model?,confirm?,targetChar?}` | 取样提取（极速，原「极速直读」）：每区块 1 次调用，`story` 整本直读、`dialogue/depth/profile` 分层抽样 |
-| POST | `/api/volume` `{blocks?,provider?,model?,confirm?,targetChar?}` | 分卷全读（推荐 · 默认，v1.6.0）：`dataset/01_game_dialogue_md` 的 605 场对话按篇切卷（每卷 ≤ 4.8 万字符，共 20 卷）→ 每卷逐场写引用 `[场景 Sxxxx]` 的笔记 → 核对逐场笔记覆盖率 → 对未被引用的场次做漏读补读（最多 4 轮 / 最多 35% 场次）→ 全部笔记 1 次归并成稿 → 统计成稿引用覆盖率。需要数据集目录中有 `01_game_dialogue_md/`。首次调用时若按 `blocks × (卷数 + 1)` 预计超过 24 次需传 `confirm:true`。只传 `blocks` 可只跑指定区块（即使已有结果）；不传则跳过已有结果的启用区块 |
+| POST | `/api/volume` `{blocks?,provider?,model?,confirm?,targetChar?}` | 分卷全读（推荐 · 默认，v1.6.0）：读取 `01_game_dialogue_md` 的场景对话按篇切卷（每卷 ≤ 4.8 万字符）→ 每卷逐场写引用 `[场景 Sxxxx]` 的笔记 → 核对逐场笔记覆盖率 → 对未被引用的场次做漏读补读（最多 4 轮 / 最多 35% 场次）→ 全部笔记 1 次归并成稿 → 统计成稿引用覆盖率。**v1.6.4**：若当前数据集目录没有 `01_game_dialogue_md/`，开始前会自动整理（`organizeForVolume(datasetDir, home/volume_ready)`，约 1.7s）再继续；`state.volume.mdDir` / `usingReady` / `ready` 说明当前读取的是哪里。首次调用时若按 `blocks × (卷数 + 1)` 预计超过 24 次需传 `confirm:true`。只传 `blocks` 可只跑指定区块（即使已有结果）；不传则跳过已有结果的启用区块 |
 | POST | `/api/cancel` | 停止当前任务（当前模型调用结束后生效，已完成的区块保留） |
 | POST | `/api/result` `{id,action:'save'\|'snapshot'\|'restore'\|'clear',text?,index?,reason?}` | 结果编辑 / 版本 |
 | POST | `/api/export` `{formats?, outDir?}` | 按所选格式导出（`formats` 可传 `all` 或五格式数组/逗号串；缺省沿用 `state.exportFormats`；无 runId 时自动建手动批次）。`outDir` 给出且非空 → 直接导出到该文件夹（绝对或相对工作区；会创建目录）；空字符串 → 默认 `exports/<runId>/`；省略 → 沿用 `state.settings.exportDir` |
@@ -97,7 +100,7 @@ dsh-golden-courtyard-forge/
 `courtyard_forge`（Host 注册，供 agent 调用）：
 
 ```json
-{ "action": "status | scan | organize | import | extract | fast | volume | export | cancel | models | clear-corpus | spec | set-mode",
+{ "action": "status | scan | organize | organize-volume | import | extract | fast | volume | export | cancel | models | clear-corpus | spec | set-mode",
   "mode": "可选：loose（散装目录）| structured（规范目录）；给出时同时切换当前识别模式",
   "dir": "可选，相对 workspaceDir 或绝对路径",
   "formats": ["md","worldbook","card","full","evidence"]（或 "all"；md = 4 份分区独立文件）,
@@ -106,7 +109,7 @@ dsh-golden-courtyard-forge/
   "model": "可选（模型 id）", "provider": "可选", "confirm": false }
 ```
 
-用 `workspaceDir` 定位默认工作区；`status` 返回摘要、设置、chunk 数、job、最近导出等。`spec` 返回整理说明全文（可直接发给别人或其他模型照着整理）；`set-mode` 切换识别模式并重新识别。`extract` = 分块全量（不推荐，成千上万次调用）；`fast` = 取样提取（极速，每区块 1 次）；`volume` = 分卷全读（推荐，每区块 20 卷 + 1 次归并）。运行页默认方式存于 `state.settings.runMode`（`volume` / `fast` / `extract`）。
+用 `workspaceDir` 定位默认工作区；`status` 返回摘要、设置、chunk 数、job、最近导出等。`spec` 返回整理说明全文（可直接发给别人或其他模型照着整理）；`set-mode` 切换识别模式并重新识别。`organize-volume` = 把当前数据集自动整理成可分卷全读的对话 Markdown（输出 `courtyard_forge/volume_ready/`，不改原文件；`volume` / `fast` 开始前缺少 Markdown 时也会自动执行）。`extract` = 分块全量（不推荐，成千上万次调用）；`fast` = 取样提取（极速，每区块 1 次）；`volume` = 分卷全读（推荐，每区块按卷数 + 1 次归并）。运行页默认方式存于 `state.settings.runMode`（`volume` / `fast` / `extract`）。
 
 ## 配置项（`cordis.patch.yml`）
 
@@ -130,6 +133,7 @@ dsh-golden-courtyard-forge/
 
 ## 版本（最新在上）
 
+- 1.6.4 — 2026-12-27：`lib/dialogue_md.js`（新）：`organizeForVolume(sourceDir, targetDir)` 自动把数据集里的 7 类官方文本来源（对话分组 → main / context / grouped-dialogues；角色语音 / 其他角色语音；手机短信；关键词候选 / 说话人标签命中 / 普通台词；纯文本）整理为分卷解析器可读的 `01_game_dialogue_md/NN_*.md`（首行篇名、`【分组】`、`场景 N`、每行 `说话人：正文`），同时把设定 / 其他资料原样复制到 `02_设定` / `03_其他`；输出到独立 `courtyard_forge/volume_ready/`（`targetDir` 不能是数据集目录或其子目录；仅清理本工具自己的旧产物；写入 `.courtyard-forge/volume_manifest.json` 记录 `sourceDir/summary/files/copiedFiles/skipped` 与 `README.md`）；整理后用 `parseDialogueScenes(targetDir)` 实际校验。自动选择数据集内的规范子目录作为 `workDir`（如 `cyrene_database/dataset/昔涟_官方文本`：`01_对话` 下 7 个对话文件 → 7 个 Markdown、**542 场 / 约 22.75 万字符**，另有 13 个设定/其他文件原样复制；`raw/` 与 `_work/` 不参与；约 1.7 秒）。`lib/engine.js`：`VERSION='1.6.4'`；`volumeReadyStatus(datasetDir)` / `resolveDialogueRoot(datasetDir)` / `resetDialogueCaches()` / `apiOrganizeVolume()`；`fastPlanFor` 读取 `resolveDialogueRoot(datasetDir)` 并把 `mdDir/usingReady` 写入 plan；`state.volume` 增加 `mdDir/usingReady/ready{dir,exists,usable,direct,sourceDir,sourceSubdir,createdAt,summary}/canAutoOrganize`，`state.fast` 增加 `mdDir/usingReady`；`startVolumeExtraction` / `startFastExtraction` 在缺少 `01_game_dialogue_md` 时先自动整理再继续（`autoNote` 写运行日志）；新增 `POST /api/organize-volume` 与工具 `action="organize-volume"`。前端 `app/app.js`：④ 运行页在 `!volume.available` 时渲染 `.autoVolBox` 与 `#bAutoVolume` 按钮（整理中禁用 + ⏳ 状态，调用 `/api/organize-volume`，成功 toast 并重绘，显示场数/卷数/Markdown 路径与来源）；`sig()` 纳入 volume/fast 的可用与 usingReady 状态；`app/app.css` 新增 `.autoVolBox` 样式。`tests/smoke.mjs`：新增 11 条自动整理与引擎链路断言（fixture 临时文件，不接触真实数据），共 **34 passed / 0 failed**。
 - 1.6.2 — 2026-12-27：① 语料页数据集目录输入框旁新增「📁 打开目录（`#bPickDataset`）」，复用 ⑥ 导出页的 `openDirPicker(startPath, opts)` 文件夹浏览器（`GET /api/fs` 列目录、`POST /api/mkdir` 新建文件夹）：标题「选择数据集文件夹」、快捷按钮（工作目录 / 用户主目录 / 此电脑 / 当前填写路径）、确认后把所选路径写回 `#datasetDir`，再由用户点「扫描识别」或「导入到语料库」。`openDirPicker` 不传 `opts` 时行为与原来一致（导出位置 → `#exDir`）。`VERSION='1.6.2'`。
 - 1.6.3 — 2026-12-27：修复大目录扫描卡死。`lib/engine.js` 新增 `detectionFresh(dir, mode)`（`worker_threads` 里跑 `detectDataset`，同 key 并发合并，结果写入 `detectCache`）与 `detectionCached(dir, mode)`（`stateView()` 专用：只读缓存，无缓存时返回 `pendingDetection()` 占位并后台扫描，不在主线程扫盘）；`importDirToCorpus` / `apiScan` / `apiOrganize` / `apiImport` / `apiConfig` / `startExtraction` 及 `toolAction` 的 scan / organize / import / set-mode 改为 `await`。`lib/scan.js` 新增 `pendingDetection()`；`detectDataset` 的 `fileList` 最多 300 条（`fileListTotal` 为总数），文本合计超过 `MAX_TOTAL_DOCS`（64MB）时写 `notes` 提示并置 `overTotalLimit: true`。新增 `lib/detect-worker.js`。前端 `ingestStatus` / `viewIngest` / `kindToast` 支持 `pending` 占位与 `overTotalLimit` 超限标签，`bScan` 与模式切换按钮扫描期间禁用并提示。`VERSION='1.6.3'`。
 - 1.6.1 — 2026-12-24：把调校后的四区块（名称 / 描述 / 要点，profile 7 点、dialogue 3 点、story 7 点、depth 7 点）写入 `lib/pro.js` 的 `DEFAULT_BLOCKS`，成为全新安装与「恢复默认区块（`/api/config {resetBlocks:true}`）」共用的默认内容；`tools/default_blocks_promoted_20261224.json` 留了一份快照。仓库 `cordis.patch.yml` 不再写死本机 `workspaceDir`（默认 `config: {}`），`resolveWorkspace()` 优先选已有 `courtyard_forge/state.json` 的工作区、其次含 `char_info.md` / `dataset` 的工作区，并支持在 profile 的 `cordis.patch.yml` 里覆盖。补充 MIT LICENSE、.gitignore/.gitattributes、GitHub Actions CI、`tests/smoke.mjs` 冒烟测试与 `docs/screenshots/` 截图。

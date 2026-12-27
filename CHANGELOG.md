@@ -2,6 +2,14 @@
 
 版本号遵循语义化版本（主版本.次版本.修订号）。完整设计与接口说明见 [docs/DETAIL.md](./docs/DETAIL.md) 的「版本」一节。
 
+## 1.6.4 — 2026-12-27
+
+- **自动整理为「可分卷全读」的对话 Markdown**：新增 `lib/dialogue_md.js`，把当前数据集里的官方文本自动转成 `01_game_dialogue_md/NN_*.md`（首行篇名 / `【分组】` / `场景 N` / `说话人：正文`）。支持对话分组（主线 / 剧情上下文 / 分组对话）、角色语音、其他角色语音、手机短信、关键词候选、说话人标签命中、纯文本等来源；设定 / 其他资料原样复制到 `02_设定` / `03_其他`。只读原始数据集，不改任何原文件，不调用模型。
+- **输出位置**：`<workspaceDir>/courtyard_forge/volume_ready/`（含 `.courtyard-forge/volume_manifest.json` 与 `README.md`）。若数据集目录里已有手工整理好的 `01_game_dialogue_md`，仍优先直接使用。自动整理产物绑定来源数据集：切换数据集后旧产物自动失效，切回可复用；自动整理不会改 `datasetDir`，也不会把 500MB 原始数据导入语料库。
+- **三个触发入口**：① ④ 运行页在缺少可分卷 Markdown 时显示「🛠 自动整理成分卷 Markdown」按钮（`#bAutoVolume`），整理完成后页面自动变为可用并显示场数 / 卷数；② 直接点「✦ 开始提炼」走分卷全读（或极速）时，后端会在开始前自动整理，再继续提炼；③ `POST /api/organize-volume`（`{ok,mdFiles,scenes,chars,organizedDir,state,…}`）与 Agent 工具 `action="organize-volume"`。
+- **状态字段**：`state.volume` 新增 `mdDir` / `usingReady` / `ready{dir,exists,usable,direct,sourceDir,sourceSubdir,createdAt,summary}` / `canAutoOrganize`；`state.fast` 新增 `mdDir` / `usingReady`；`GET /api/state` 的 `sig` 已纳入这些字段。
+- **实测**：昔涟官方文本 `cyrene_database/dataset/昔涟_官方文本` → 7 个对话 Markdown（542 场 / 约 22.75 万字符），整理约 1.7 秒；另有设定等 13 个文件原样复制。`tests/smoke.mjs` 新增自动整理与引擎链路断言，现 **34 passed, 0 failed**。
+
 ## 1.6.3 — 2026-12-27
 
 - **修复大目录扫描时插件卡死**：数据集识别（`detectDataset`：递归遍历 + 逐文件 stat / 读文本）从主线程移到 `worker_threads` 线程（新增 `lib/detect-worker.js`）。`/api/state` 轮询只读缓存，缓存为空时先返回「⏳ 正在扫描目录…」占位并在后台扫描，绝不在主线程里同步扫盘；同一目录的并发扫描合并为一次。只有「扫描识别」/ 切换目录或识别模式 / 导入 / 整理等显式操作才等待一次新的扫描结果（`detectionFresh`），期间 `/api/ping`、`/api/state` 与页面操作保持响应。大目录（≥ 5000 文件）不再因 20 秒缓存过期而被轮询自动触发重扫。

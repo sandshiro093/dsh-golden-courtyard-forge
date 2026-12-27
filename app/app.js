@@ -19,6 +19,7 @@
   let pollBusy = false
   let toastTimer = null
   let busy = false
+  let autoOrganizing = false
   let pvLayer = null          // 预览浮层容器（挂在 body 下，不受 #main 重绘影响）
   let pvZ = 60                // 预览窗口层级递增
   let pvOpen = []             // 当前打开的预览窗口 [{el,dir,file,content,title}]
@@ -58,6 +59,8 @@
       (st.exportHistory || []).map((e) => e.runId + '@' + e.generatedAt + ':' + (e.files || []).length).join(','),
       st.detection ? st.detection.isOrganized : '', st.detection ? st.detection.kind : '', st.detection ? st.detection.ready : '', st.detectMode, st.datasetDir, st.settings ? st.settings.provider : '', st.settings ? st.settings.model : '',
       st.settings ? st.settings.runMode : '', st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched, (st.volume.volumes || []).length].join('/') : '',
+      st.volume ? ['V', st.volume.available ? 1 : 0, st.volume.usingReady ? 1 : 0, st.volume.mdDir || '', (st.volume.ready && st.volume.ready.usable) ? 1 : 0].join('/') : 'V/0',
+      st.fast ? ['F', st.fast.available ? 1 : 0, st.fast.usingReady ? 1 : 0, st.fast.scenes || 0].join('/') : 'F/0',
       st.volumeReport ? JSON.stringify([st.volumeReport.runId, (st.volumeReport.blocks || []).map((c) => [c.block, c.noteCovered, c.finalNoteCovered, c.finalCovered, c.supplementCalls])]) : '',
       st.job ? (st.job.kind || '') : '', st.summary, JSON.stringify(st.versions || {})].join('|')
   }
@@ -458,6 +461,7 @@
     const hist = (S.runHistory || []).slice(-8).reverse()
     const fast = S.fast || null
     const vol = S.volume || null
+    const volReady = (vol && vol.ready) || {}
     const runMode = ['volume', 'fast', 'chunk'].includes(st.runMode) ? st.runMode : 'volume'
     const volOk = !!(vol && vol.available)
     const bName = (id) => ((S.blocks || []).find((b) => b.id === id) || {}).name || id
@@ -477,10 +481,18 @@
     const modeCard = `<div class="card modeCard">
         <div class="cardHead"><h3>🧭 提炼方式（三选一）</h3><span class="pill ${runMode === 'volume' ? 'ok' : (runMode === 'fast' ? 'pink' : 'warn')}">${runMode === 'volume' ? '当前：分卷全读（推荐 · 默认）' : runMode === 'fast' ? '当前：取样提取（极速）' : '当前：全量提取（不推荐）'}</span></div>
         <div class="modeList">
-          <label class="modeOpt ${runMode === 'volume' ? 'on' : ''}"><input type="radio" name="runMode" value="volume" ${runMode === 'volume' ? 'checked' : ''} ${running ? 'disabled' : ''}><div class="modeBody"><div class="modeName">🧩 分卷全读 <span class="pill ok">推荐 · 默认</span></div><div class="modeDesc">${volOk ? `把 ${esc(fmt(vol.scenes))} 场对话按篇切成 ${esc(String(vol.volumesCount))} 卷（每卷 ≤ ${esc(String(Math.round((vol.maxVolumeChars || 48000) / 1000)))} 千字符），每卷让模型逐场写一条证据笔记（每场以 <span class="mono">[场景 Sxxxx]</span> 编号开头）→ 系统核对「引用覆盖率」→ 对没被任何笔记引用的场次做漏读补读（最多 4 轮）→ 全部笔记 1 次归并成稿。四个区块都可用；每个区块约 ${esc(String(vol.callsPerBlock))} 次调用（${esc(String(vol.volumesCount))} 卷笔记 + 1 次归并），待提炼区块合计约 ${esc(String(vol.estCalls))} 次（不含漏读补读）。` : '需要数据集目录里有整理好的对话 Markdown（<span class="mono">01_game_dialogue_md</span>，14 个对话文件）；当前不可用。'}</div></div></label>
-          <label class="modeOpt ${runMode === 'fast' ? 'on' : ''} ${fastAvail ? '' : 'disabled'}"><input type="radio" name="runMode" value="fast" ${runMode === 'fast' ? 'checked' : ''} ${(running || !fastAvail) ? 'disabled' : ''}><div class="modeBody"><div class="modeName">⚡ 取样提取（极速）</div><div class="modeDesc">${fastAvail ? `原来的极速模式：背景故事整本直读全部 ${esc(fmt(fast.scenes))} 场对话（1 次调用）；原作对话语言模式 / 角色深度设计 / 角色信息分层抽样（如对话语言模式抽 ${smp('dialogue') ? esc(smp('dialogue').scenes) : '—'} 场 / ${smp('dialogue') ? esc(smp('dialogue').chars) : 0} 字符）；每区块仅 1 次调用，最快最省；代价是抽样覆盖有限，可能漏掉没被抽中的场次。` : '极速模式不可用：未找到对话 Markdown。'}</div></div></label>
+          <label class="modeOpt ${runMode === 'volume' ? 'on' : ''}"><input type="radio" name="runMode" value="volume" ${runMode === 'volume' ? 'checked' : ''} ${running ? 'disabled' : ''}><div class="modeBody"><div class="modeName">🧩 分卷全读 <span class="pill ok">推荐 · 默认</span></div><div class="modeDesc">${volOk ? `把 ${esc(fmt(vol.scenes))} 场对话按篇切成 ${esc(String(vol.volumesCount))} 卷（每卷 ≤ ${esc(String(Math.round((vol.maxVolumeChars || 48000) / 1000)))} 千字符），每卷让模型逐场写一条证据笔记（每场以 <span class="mono">[场景 Sxxxx]</span> 编号开头）→ 系统核对「引用覆盖率」→ 对没被任何笔记引用的场次做漏读补读（最多 4 轮）→ 全部笔记 1 次归并成稿。四个区块都可用；每个区块约 ${esc(String(vol.callsPerBlock))} 次调用（${esc(String(vol.volumesCount))} 卷笔记 + 1 次归并），待提炼区块合计约 ${esc(String(vol.estCalls))} 次（不含漏读补读）。` : '需要可分卷全读的对话 Markdown（<span class="mono">01_game_dialogue_md</span>），当前数据集还没整理。点下方「自动整理成分卷 Markdown」，或直接点「开始提炼」开始前自动整理。'}</div></div></label>
+          <label class="modeOpt ${runMode === 'fast' ? 'on' : ''} ${fastAvail ? '' : 'disabled'}"><input type="radio" name="runMode" value="fast" ${runMode === 'fast' ? 'checked' : ''} ${(running || !fastAvail) ? 'disabled' : ''}><div class="modeBody"><div class="modeName">⚡ 取样提取（极速）</div><div class="modeDesc">${fastAvail ? `原来的极速模式：背景故事整本直读全部 ${esc(fmt(fast.scenes))} 场对话（1 次调用）；原作对话语言模式 / 角色深度设计 / 角色信息分层抽样（如对话语言模式抽 ${smp('dialogue') ? esc(smp('dialogue').scenes) : '—'} 场 / ${smp('dialogue') ? esc(smp('dialogue').chars) : 0} 字符）；每区块仅 1 次调用，最快最省；代价是抽样覆盖有限，可能漏掉没被抽中的场次。` : '极速模式需要对话 Markdown：先在下方自动整理成分卷 Markdown，或直接开始分卷全读（会自动整理）。'}</div></div></label>
           <label class="modeOpt ${runMode === 'chunk' ? 'on' : ''}"><input type="radio" name="runMode" value="chunk" ${runMode === 'chunk' ? 'checked' : ''} ${running ? 'disabled' : ''}><div class="modeBody"><div class="modeName">🧱 全量提取（分块）</div><div class="modeDesc">原来的普通模式：把语料切成 ${esc(fmt(chunks.count))} 个块逐块提炼 → 分层归并 → 可选终审；覆盖最细，但调用最多（预计约 ${esc(fmt(chunks.estimatedCalls || 0))} 次），时间和费用极高，不推荐。</div></div></label>
         </div>
+        ${!volOk ? `<div class="autoVolBox">
+          <div class="row">
+            <button id="bAutoVolume" class="btn primary" ${(running || autoOrganizing) ? 'disabled' : ''}>${autoOrganizing ? '⏳ 正在自动整理…' : '🛠 自动整理成分卷 Markdown'}</button>
+            <span class="sub">${volReady.usable ? '' : (volReady.exists ? '上次自动整理的是另一个数据集目录，需要为当前目录重新整理。' : '当前数据集还没有自动整理过。')}只读取原始文本，不改动任何原始文件，不调用模型。</span>
+          </div>
+          <p class="hint">分卷全读（和取样提取）读取的是数据集目录里的 <span class="mono">01_game_dialogue_md</span>。点上面的按钮会把当前数据集（<span class="mono">${esc(S.datasetDir || volReady.sourceDir || '')}</span>）里的对话分组、角色语音、短信、关键词候选等官方文本，自动整理成可分卷全读的场景 Markdown，输出到 <span class="mono">${esc(volReady.dir || 'courtyard_forge/volume_ready')}</span> 下的 <span class="mono">01_game_dialogue_md</span>，同时把设定 / 其他资料原样复制到 02_设定、03_其他。<b>也可以直接点「✦ 开始提炼」：会在开始前自动整理，然后接着运行分卷全读。</b></p>
+        </div>` : ''}
+        ${volOk ? `<p class="hint">可分卷对话 Markdown：<span class="mono">${esc(vol.mdDir || '')}</span>${vol.usingReady ? `（由「黄金庭院工坊」自动整理生成；原始数据集未改动${volReady.sourceSubdir ? `；实际整理来源 <span class="mono">${esc(volReady.sourceSubdir)}</span>` : ''}）` : '（数据集目录里已有的 01_game_dialogue_md）'}</p>` : ''}
         <div class="row" style="margin-top:8px">
           <label class="check"><input type="checkbox" id="modeRedoAll" ${running ? 'disabled' : ''}><span>重跑全部启用区块（覆盖已有结果；旧结果自动存版本）</span></label>
           <span class="spacer"></span>
@@ -566,6 +578,7 @@
     if (pb) pb.disabled = running
     document.querySelectorAll('input[name="runMode"]').forEach((el) => { el.disabled = running || (el.value === 'fast' && !(S.fast && S.fast.available)) })
     const mr = $('modeRedoAll'); if (mr) mr.disabled = running
+    const ab = $('bAutoVolume'); if (ab) ab.disabled = running || autoOrganizing
     if (cb) cb.disabled = !running
     const se = $('saveRunBlocks'); if (se) se.style.display = blocksDiffer() ? '' : 'none'
   }
@@ -618,6 +631,19 @@
         if (!r.ok) { toast('❌ ' + (r.error || '')); render(); return }
         setState(r.state); render(); toast((mode === 'volume' ? '🧩 分卷全读' : mode === 'fast' ? '⚡ 取样提取' : '🧱 全量提取') + '任务已开始'); scrollLogBottom()
       } catch (e) { toast('❌ ' + (e && e.message ? e.message : e)) } finally { busy = false }
+    }
+    if ($('bAutoVolume')) $('bAutoVolume').onclick = async () => {
+      if (autoOrganizing || busy) return
+      autoOrganizing = true
+      render()
+      try {
+        toast('⏳ 正在自动整理成分卷 Markdown…（只读原始文本，不调用模型）')
+        const r = await postJSON('/api/organize-volume', {})
+        if (!r || !r.ok) { toast('❌ ' + ((r && r.error) || '自动整理失败')); return }
+        if (r.state) setState(r.state)
+        toast(`✅ 已自动整理：${(r.mdFiles || []).length} 个对话 Markdown / ${fmt(r.scenes)} 场 / 约 ${fmt(r.chars)} 字符；原始数据集未改动`)
+      } catch (e) { toast('❌ ' + (e && e.message ? e.message : e)) }
+      finally { autoOrganizing = false; render() }
     }
     if ($('bCancel')) $('bCancel').onclick = async () => {
       const r = await postJSON('/api/cancel', {})

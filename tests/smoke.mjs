@@ -10,9 +10,10 @@ import { Worker } from 'node:worker_threads'
 import { datasetSpecMarkdown, datasetSummaryText, detectDataset, pendingDetection } from '../lib/scan.js'
 import { DEFAULT_BLOCKS, DEFAULT_OPTIONS, cleanString } from '../lib/pro.js'
 import { buildVolumes, citedSceneIds, packMissingScenes } from '../lib/volume.js'
-import { FAST_TUNING, targetStatsFor } from '../lib/fast.js'
+import { FAST_TUNING, targetStatsFor, parseDialogueScenes } from '../lib/fast.js'
 import { parseJsonLoose } from '../lib/llm.js'
 import * as engine from '../lib/engine.js'
+import { organizeForVolume } from '../lib/dialogue_md.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const pkg = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8'))
@@ -79,6 +80,47 @@ try {
   check('worker thread detects dataset', wdet && wdet.ok === true && wdet.det && wdet.det.files === 305 && wdet.det.fileList.length === 300 && wdet.det.kind === 'loose', wdet && wdet.error ? wdet.error : '')
 } finally {
   try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch {}
+}
+
+// 8) 自动整理成「可分卷全读」的对话 Markdown（不调用模型；原始文件不变）
+const wsAuto = fs.mkdtempSync(path.join(os.tmpdir(), 'courtyard-autovol-'))
+try {
+  const srcA = path.join(wsAuto, 'sourceA')
+  fs.mkdirSync(path.join(srcA, '01_对话'), { recursive: true })
+  fs.mkdirSync(path.join(srcA, '02_设定'), { recursive: true })
+  const rawDialogue = '昔涟：愿你不虚此行。\n苏：这是属于我们的故事。\n'
+  fs.writeFileSync(path.join(srcA, '01_对话', '开场对话.txt'), rawDialogue)
+  fs.writeFileSync(path.join(srcA, '02_设定', '设定.md'), '# 设定\n昔涟是故事的主角。\n')
+  const outA = path.join(wsAuto, 'volume_ready_probe')
+  const orgA = organizeForVolume(srcA, outA)
+  check('organizeForVolume generates parser-ready md', orgA.ok === true && orgA.mdFiles.length === 1 && orgA.scenes > 0 && fs.existsSync(path.join(outA, '01_game_dialogue_md', orgA.mdFiles[0])), orgA.error || '')
+  const scA = parseDialogueScenes(outA)
+  const volA = buildVolumes(scA, 48000)
+  check('auto-organized md is readable by volume parser', scA.length === orgA.scenes && scA[0].text.includes('昔涟：愿你不虚此行') && volA.length >= 1)
+  check('organizeForVolume copies other docs and leaves source untouched', fs.existsSync(path.join(outA, '02_设定', '设定.md')) && fs.readFileSync(path.join(srcA, '01_对话', '开场对话.txt'), 'utf8') === rawDialogue && !fs.existsSync(path.join(srcA, '01_game_dialogue_md')))
+  check('organizeForVolume rejects target inside source', organizeForVolume(srcA, path.join(srcA, 'nested_out')).ok === false)
+
+  const fakeCtx = { get() { return undefined }, effect() {}, tools: { register() {} } }
+  const eng = engine.createEngine(fakeCtx, { workspaceDir: wsAuto })
+  const cfgA = await eng.apiConfig({ dir: srcA })
+  check('engine apiConfig sets dataset dir', cfgA.ok === true && cfgA.state.datasetDir === srcA && cfgA.state.volume.available === false && cfgA.state.volume.ready.usable === false)
+  const auto = eng.apiOrganizeVolume()
+  check('engine apiOrganizeVolume auto-organizes current dataset', auto.ok === true && auto.mdFiles.length === 1 && auto.scenes > 0 && auto.organizedDir === path.join(wsAuto, 'courtyard_forge', 'volume_ready'), auto.error || '')
+  const svA = eng.apiState()
+  check('state volume becomes available from auto-ready dir (read-only)', svA.datasetDir === srcA && svA.volume.available === true && svA.volume.usingReady === true && svA.volume.scenes === auto.scenes && svA.volume.volumesCount >= 1 && svA.volume.ready.usable === true && svA.volume.mdDir === auto.dialogueDir)
+  check('state fast becomes available from auto-ready dir', svA.fast.available === true && svA.fast.usingReady === true && svA.fast.scenes === auto.scenes)
+
+  const srcB = path.join(wsAuto, 'sourceB')
+  fs.mkdirSync(path.join(srcB, '01_对话'), { recursive: true })
+  fs.writeFileSync(path.join(srcB, '01_对话', '另一份.txt'), '昔涟：另一段故事。\n')
+  const cfgB = await eng.apiConfig({ dir: srcB })
+  check('switching dataset invalidates stale auto-ready output', cfgB.state.datasetDir === srcB && cfgB.state.volume.available === false && cfgB.state.volume.ready.usable === false && cfgB.state.volume.ready.exists === true)
+  const cfgA2 = await eng.apiConfig({ dir: srcA })
+  check('switching back reuses auto-ready output for its own source', cfgA2.state.volume.available === true && cfgA2.state.volume.usingReady === true && cfgA2.state.volume.scenes === auto.scenes)
+  const auto2 = eng.apiOrganizeVolume()
+  check('apiOrganizeVolume is repeatable (replaces its own output)', auto2.ok === true && auto2.scenes === auto.scenes && fs.readFileSync(path.join(srcA, '01_对话', '开场对话.txt'), 'utf8') === rawDialogue)
+} finally {
+  try { fs.rmSync(wsAuto, { recursive: true, force: true }) } catch {}
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

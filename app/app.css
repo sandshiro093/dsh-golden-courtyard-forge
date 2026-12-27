@@ -334,3 +334,7 @@ label.check small { color: var(--dim); font-size: 11px; }
 .covRow:first-of-type{border-top:none}
 .covHead{display:flex;align-items:center;gap:8px;margin-bottom:6px}
 .covChain{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px}
+
+/* ④ 运行 · 自动整理成分卷 Markdown */
+.autoVolBox{margin-top:10px;padding:10px 12px;border:1px dashed rgba(245,166,214,.45);border-radius:10px;background:rgba(245,166,214,.05)}
+.autoVolBox .row{gap:10px}
