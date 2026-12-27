@@ -563,12 +563,13 @@
         <div id="runLog" class="log">${esc((j && j.logs ? j.logs : []).join('\n'))}</div>
         <div class="row" style="margin-top:10px">
           <button id="bExtract" class="btn primary" ${running ? 'disabled' : ''}>✦ 开始提炼（按所选方式）</button>
+          <button id="bRestart" class="btn" ${running ? 'disabled' : ''}>↻ 重新开始（覆盖已有结果，从头开始）</button>
           <button id="bCancel" class="btn danger" ${running ? '' : 'disabled'}>停止任务</button>
           <span class="spacer"></span>
           ${blocksDiffer() ? `<button id="bSaveRunBlocks" class="btn">保存区块编辑</button>` : ''}
           <button id="bGotoResults" class="btn ghost">查看结果 →</button>
         </div>
-        <p class="hint">点击「开始提炼」前会自动保存上方参数。若启用区块数 × 分块数的预计调用超过 24 次，会二次确认。提炼只读取本次语料库（与数据集目录解耦）。</p>
+        <p class="hint">点击「开始提炼」前会自动保存上方参数。若启用区块数 × 分块数的预计调用超过 24 次，会二次确认。「重新开始」会先清空全部启用区块的当前结果（旧结果自动存入版本历史），再从头重新提炼，不跳过任何已完成区块。提炼只读取本次语料库（与数据集目录解耦）。</p>
         ${S.lastRun ? `<p class="hint">上次运行：<span class="mono">${esc(S.lastRun.runId || '')}</span> · ${esc(S.lastRun.status || '')} · ${esc(S.lastRun.model || '')} · ${esc(fmtTime(S.lastRun.time))} · ${Array.isArray(S.lastRun.blocks) ? S.lastRun.blocks.length : (S.lastRun.blocks || 0)} 个区块 · ${S.lastRun.chunks || 0} 个分块</p>` : ''}
       </div>
       ${hist.length ? `<div class="card">
@@ -608,6 +609,7 @@
     if (lg) { const logs = (j && j.logs) ? j.logs : []; const txt = logs.join('\n'); if (lg.textContent !== txt) { lg.textContent = txt; lg.scrollTop = lg.scrollHeight } }
     const running = !!(j && j.status === 'running')
     if (pb) pb.disabled = running
+    const br = $('bRestart'); if (br) br.disabled = running
     document.querySelectorAll('input[name="runMode"]').forEach((el) => { el.disabled = running || (el.value === 'fast' && !(S.fast && S.fast.available)) })
     const mr = $('modeRedoAll'); if (mr) mr.disabled = running
     const ab = $('bAutoVolume'); if (ab) ab.disabled = running || autoOrganizing
@@ -643,18 +645,25 @@
       if (!r.ok) return toast('❌ ' + (r.error || ''))
       setState(r.state); render(); toast('提炼方式已切换为：' + (el.value === 'volume' ? '分卷全读（推荐）' : el.value === 'fast' ? '取样提取（极速）' : '全量提取（分块）'))
     } })
-    if ($('bExtract')) $('bExtract').onclick = async () => {
+    const runExtraction = async (restart) => {
       if (busy) return
       busy = true
       try {
         if (blocksDiffer()) { toast('有未保存的区块编辑，先用「保存区块」保存'); return }
         const rsel = document.querySelector('input[name="runMode"]:checked')
         const mode = rsel ? rsel.value : 'volume'
+        if (restart) {
+          const enabled = (S.blocks || []).filter((b) => b.enabled)
+          if (!enabled.length) { toast('没有启用的提炼区块'); return }
+          const have = enabled.filter((b) => String((S.results || {})[b.id] || '').trim()).length
+          if (!confirm(`确定要重新开始吗？\n\n将从头重新提炼全部 ${enabled.length} 个启用区块（分卷全读从第 1 卷开始，不跳过任何区块）。${have ? `现有 ${have} 个区块的结果会被覆盖，旧结果会自动存入版本历史。` : '（当前没有会被覆盖的旧结果）'}\n\n如果中途停止，未完成区块下次会从头重来。`)) return
+        }
         const s = await postJSON('/api/config', collectRunCfg())
         if (!s.ok) return toast('❌ ' + (s.error || ''))
         setState(s.state)
         const path = mode === 'volume' ? '/api/volume' : (mode === 'fast' ? '/api/fast' : '/api/extract')
         const body = ($('modeRedoAll') && $('modeRedoAll').checked) ? { blocks: (S.blocks || []).filter((b) => b.enabled).map((b) => b.id) } : {}
+        if (restart) body.restart = true
         const runWithConfirm = async (payload) => {
           let r = await postJSON(path, payload)
           if (r && r.needRerun) {
@@ -671,9 +680,11 @@
         const r = await runWithConfirm(body)
         if (!r) { busy = false; render(); return }
         if (!r.ok) { toast('❌ ' + (r.error || '')); render(); return }
-        setState(r.state); render(); toast((mode === 'volume' ? '🧩 分卷全读' : mode === 'fast' ? '⚡ 取样提取' : '🧱 全量提取') + '任务已开始'); scrollLogBottom()
+        setState(r.state); render(); toast((restart ? '↻ 已重新开始：' : '') + (mode === 'volume' ? '🧩 分卷全读' : mode === 'fast' ? '⚡ 取样提取' : '🧱 全量提取') + (restart ? '（旧结果已存入版本历史）' : '任务已开始')); scrollLogBottom()
       } catch (e) { toast('❌ ' + (e && e.message ? e.message : e)) } finally { busy = false }
     }
+    if ($('bExtract')) $('bExtract').onclick = () => runExtraction(false)
+    if ($('bRestart')) $('bRestart').onclick = () => runExtraction(true)
     if ($('bAutoVolume')) $('bAutoVolume').onclick = async () => {
       if (autoOrganizing || busy) return
       autoOrganizing = true

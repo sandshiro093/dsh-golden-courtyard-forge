@@ -35,6 +35,7 @@ check('4 default blocks', DEFAULT_BLOCKS.length === 4 && ids.join(',') === 'prof
 check('default blocks enabled', DEFAULT_BLOCKS.every(b => b.enabled !== false))
 check('default block point counts', DEFAULT_BLOCKS.map(b => (b.points || []).length).join(',') === '7,3,7,7')
 check('default blocks bind {{char}}', DEFAULT_BLOCKS.some(b => (b.points || []).join('').includes('{{char}}')))
+check('default profile core/aesthetic points match current block content', DEFAULT_BLOCKS.find(b => b.id === 'profile').points[4].startsWith('角色核心：') && DEFAULT_BLOCKS.find(b => b.id === 'profile').points[5].startsWith('角色美学：'))
 
 // 3) 数据集整理说明
 const spec = datasetSpecMarkdown()
@@ -323,6 +324,34 @@ try {
   check('apiConfig persists reasoningEffort in state.settings', cfgReason.ok === true && engRun.apiState().settings?.reasoningEffort === 'medium', JSON.stringify(engRun.apiState().settings || {}))
   await engRun.apiConfig({ reasoningEffort: 'not a valid value' })
   check('invalid reasoningEffort falls back to auto', engRun.apiState().settings?.reasoningEffort === 'auto')
+
+  // 12) 重新开始：把旧结果归档到版本历史、清空当前结果，并从第 1 卷重跑全部启用区块
+  const restartBefore = streamedOptions.length
+  const restartStart = await engRun.apiVolume({ restart: true })
+  const restartedId = restartStart.job && restartStart.job.id
+  let rsRestart = engRun.apiState()
+  for (let i = 0; i < 200 && restartStart.ok && restartedId; i++) {
+    const jj = rsRestart.job
+    if (jj && jj.id === restartedId && !['running', 'pending'].includes(jj.status)) break
+    await new Promise(r => setTimeout(r, 100))
+    rsRestart = engRun.apiState()
+  }
+  const restartJob = rsRestart.job || {}
+  const restartFiles = JSON.parse(fs.readFileSync(path.join(wsRun, 'courtyard_forge', 'results.json'), 'utf8'))
+  check('volume restart ignores existing results, reruns every enabled block from scratch and overwrites them', restartStart.ok === true && !!restartedId && restartedId !== startRun.job?.id && restartJob.id === restartedId && restartJob.status === 'done' && restartJob.blocks?.join(',') === 'profile,dialogue,story,depth' && streamedOptions.length === restartBefore + 8 && ['profile', 'dialogue', 'story', 'depth'].every(id => String(rsRestart.results?.[id] || '').includes('[场景 S0001]')), JSON.stringify({ ok: restartStart.ok, startError: restartStart.error, id: restartedId, status: restartJob.status, error: restartJob.error, blocks: restartJob.blocks, added: streamedOptions.length - restartBefore }))
+  check('restart archives old results in version history with a restart reason and logs it', (restartFiles.versions?.profile || []).some(v => String(v.reason || '').includes('重新开始') && String(v.content || '').includes('[场景 S0001]')) && (restartJob.logs || []).some(l => String(l).includes('重新开始：已把 1 个区块的旧结果存入版本历史')), JSON.stringify({ versions: (restartFiles.versions?.profile || []).map(v => v.reason), logs: (restartJob.logs || []).filter(l => String(l).includes('重新开始')) }))
+  check('tool schema exposes restart as a boolean option', engRun.toolDef().parameters?.properties?.restart?.type === 'boolean')
+  const fastBefore = streamedOptions.length
+  const fastRestart = await engRun.apiFast({ restart: true })
+  const fastRestartId = fastRestart.job && fastRestart.job.id
+  let rsFastRestart = engRun.apiState()
+  for (let i = 0; i < 200 && fastRestart.ok && fastRestartId; i++) {
+    const jj = rsFastRestart.job
+    if (jj && jj.id === fastRestartId && !['running', 'pending'].includes(jj.status)) break
+    await new Promise(r => setTimeout(r, 100))
+    rsFastRestart = engRun.apiState()
+  }
+  check('fast restart also reruns every enabled block from scratch', fastRestart.ok === true && !!fastRestartId && rsFastRestart.job?.id === fastRestartId && rsFastRestart.job?.status === 'done' && rsFastRestart.job?.blocks?.length === 4 && streamedOptions.length === fastBefore + 4, JSON.stringify({ ok: fastRestart.ok, startError: fastRestart.error, status: rsFastRestart.job?.status, error: rsFastRestart.job?.error, added: streamedOptions.length - fastBefore }))
 } finally {
   try { fs.rmSync(wsRun, { recursive: true, force: true }) } catch {}
 }
