@@ -29,6 +29,10 @@
   let diffHTML = {}           // blockId -> html
   let exportSel = null        // last export runId
   let exportOpen = {}         // key(outDir) -> 是否展开历史导出记录（未设置时默认展开最新一条）
+  let distillResult = null    // ⑦ 蒸馏结果全文（/api/distill/result）
+  let distillResultLoading = false
+  let distillEdit = false
+  let distillExportDir = ''
 
   /* ------------------------------ 基础请求 ------------------------------ */
 
@@ -66,7 +70,8 @@ st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched
       st.volume ? ['V', st.volume.available ? 1 : 0, st.volume.usingReady ? 1 : 0, st.volume.mdDir || '', (st.volume.ready && st.volume.ready.usable) ? 1 : 0].join('/') : 'V/0',
       st.fast ? ['F', st.fast.available ? 1 : 0, st.fast.usingReady ? 1 : 0, st.fast.scenes || 0].join('/') : 'F/0',
       st.volumeReport ? JSON.stringify([st.volumeReport.runId, (st.volumeReport.blocks || []).map((c) => [c.block, c.noteCovered, c.finalNoteCovered, c.finalCovered, c.supplementCalls])]) : '',
-      st.job ? (st.job.kind || '') : '', st.summary, JSON.stringify(st.versions || {})].join('|')
+      st.job ? (st.job.kind || '') : '', st.summary, JSON.stringify(st.versions || {}),
+      st.distill ? ['D', st.distill.job ? [st.distill.job.status, st.distill.job.percent, st.distill.job.stage, st.distill.job.calls ? st.distill.job.calls.done + '/' + st.distill.job.calls.total : '', (st.distill.job.volumes || []).map((v) => v.status).join('')].join('/') : '', st.distill.hasResult ? 1 : 0, st.distill.result ? st.distill.result.updatedAt : '', st.distill.config ? JSON.stringify(st.distill.config) : '', st.distill.targetChar || '', st.distill.targetMatched || 0, st.distill.volumesCount || 0].join('~') : 'D'].join('|')
   }
   function statusPill(job) {
     if (!job) return { t: '空闲', c: '' }
@@ -82,7 +87,7 @@ st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched
   function render() {
     if (!S) return
     document.querySelectorAll('#nav button[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab))
-    const sp = statusPill(S.job)
+    const sp = (S.distill && S.distill.job && S.distill.job.status === 'running') ? distillStatusPill(S.distill.job) : statusPill(S.job)
     const ts = $('topStatus'); if (ts) { ts.textContent = sp.t; ts.className = 'pill ' + sp.c }
     const nf = $('navFoot')
     if (nf) nf.innerHTML = `独立端口 <a href="${esc(S.webUrl || '#')}" target="_blank" rel="noopener">${esc((S.webUrl || '').replace(/^https?:\/\//, ''))}</a><br>${esc(S.site || '')} v${esc(S.version || '')} · 127.0.0.1`
@@ -93,6 +98,7 @@ st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched
     else if (tab === 'run') { m.innerHTML = viewRun(); bindRun(); updateRunDynamic(); ensureCatalog(false) }
     else if (tab === 'results') { m.innerHTML = viewResults(); bindResults() }
     else if (tab === 'export') { m.innerHTML = viewExport(); bindExport() }
+    else if (tab === 'distill') { m.innerHTML = viewDistill(); bindDistill(); updateDistillDynamic(); ensureCatalog(false) }
   }
 
   /* ------------------------------ ① 语料 ------------------------------ */
@@ -437,7 +443,7 @@ st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched
     if (catalog && !force) return
     catalogLoading = true
     try { catalog = await getJSON('/api/models' + (force ? '?force=1' : '')) } finally { catalogLoading = false }
-    if (tab === 'run' && S) { const y = window.scrollY; render(); window.scrollTo(0, y) }
+    if ((tab === 'run' || tab === 'distill') && S) { const y = window.scrollY; render(); window.scrollTo(0, y) }
   }
 
   function modelOptions() {
@@ -762,6 +768,342 @@ st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched
     const r = await postJSON('/api/config', { blocks: clean })
     if (!r.ok) return toast('❌ ' + (r.error || ''))
     blocksLocal = null; setState(r.state, { resetBlocks: true }); toast('区块已保存'); render()
+  }
+
+  /* ------------------------------ ⑦ 角色行为蒸馏 ------------------------------ */
+
+  async function loadDistillResult() {
+    if (distillResultLoading) return
+    distillResultLoading = true
+    try {
+      const r = await getJSON('/api/distill/result')
+      distillResult = (r && r.ok) ? (r.result || null) : null
+    } catch (e) { distillResult = null }
+    finally { distillResultLoading = false }
+  }
+
+  function distillStatusPill(j) {
+    if (!j) return { t: '空闲', c: '' }
+    if (j.status === 'running') return { t: '蒸馏中 ' + (j.percent || 0) + '%', c: 'pink' }
+    if (j.status === 'done') return { t: '上次蒸馏完成', c: 'ok' }
+    if (j.status === 'error') return { t: '上次蒸馏出错', c: 'bad' }
+    if (j.status === 'cancelled') return { t: '上次蒸馏已停止', c: 'warn' }
+    return { t: String(j.status || ''), c: '' }
+  }
+
+  function distillProgressText(j) {
+    if (!j) return '尚无蒸馏任务'
+    const st = j.status === 'running' ? '蒸馏中' : j.status === 'done' ? '已完成' : j.status === 'cancelled' ? '已停止' : j.status === 'error' ? '出错' : j.status
+    return `${st} · ${j.stage || ''}${j.calls ? ` · 模型调用 ${j.calls.done}/${j.calls.total}` : ''}${j.status === 'running' ? ` · ${j.percent || 0}%` : ''}${j.error ? ' · ' + j.error : ''}`
+  }
+
+  function distillPseudoSettings(cfg) {
+    const c = cfg || (S && S.distill && S.distill.config) || {}
+    const s = (S && S.settings) || {}
+    return { provider: c.provider || s.provider || '', model: c.model || s.model || '', reasoningEffort: c.reasoningEffort || 'auto' }
+  }
+
+  function distillModelOptions() {
+    const cfg = (S.distill && S.distill.config) || {}
+    const cur = (cfg.provider && cfg.model) ? cfg.provider + '::' + cfg.model : ''
+    let opts = `<option value="">（沿用 ④ 运行页所选模型）</option>`
+    const provs = (catalog && catalog.providers) || []
+    for (const p of provs) {
+      const ms = p.models || []
+      if (!ms.length) continue
+      opts += `<optgroup label="${esc((p.title || p.provider) + (p.api ? ' · ' + p.api : ''))}">`
+      const seen = new Set()
+      for (const m of ms) { if (seen.has(m.id)) continue; seen.add(m.id); const v = p.provider + '::' + m.id; opts += `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(m.name && m.name !== m.id ? m.name + '  ·  ' + m.id : m.id)}</option>` }
+      opts += '</optgroup>'
+    }
+    return opts
+  }
+
+  function distillList(items) {
+    const arr = Array.isArray(items) ? items.filter(Boolean) : []
+    if (!arr.length) return ''
+    return '<ul class="dList">' + arr.map((x) => `<li>${esc(x)}</li>`).join('') + '</ul>'
+  }
+
+  function distillVolumesHTML(vols) {
+    const arr = Array.isArray(vols) ? vols : []
+    if (!arr.length) return '<span class="sub">尚无分卷数据</span>'
+    return arr.map((v) => {
+      const cls = v.status === 'done' ? 'ok' : v.status === 'running' ? 'pink' : v.status === 'error' ? 'bad' : v.status === 'cancelled' ? 'warn' : ''
+      const label = { pending: '等待', running: '精读中', done: '✓ 完成', error: '失败', cancelled: '已停止' }[v.status] || v.status || '等待'
+      return `<span class="chip ${cls}" title="${esc(v.id || '')} · ${esc(String(v.scenes ?? ''))} 场 · ${esc(fmt(v.chars || 0))} 字符"><b>${esc(v.id || '')}</b> ${esc(label)}${v.scenes ? ' · ' + esc(String(v.scenes)) + ' 场' : ''}</span>`
+    }).join('')
+  }
+
+  function distillRuleHTML(r) {
+    const p = ['S', 'A', 'B'].includes(r.priority) ? r.priority : 'B'
+    const ev = Array.isArray(r.evidence) ? r.evidence : []
+    const line = (label, val) => val ? `<div class="ruleLine"><span class="ruleLabel">${label}</span><span>${esc(val)}</span></div>` : ''
+    return `<div class="ruleItem">
+      <div class="ruleHead"><span class="pill prio${p}">${p}</span><b>${esc(r.id || '')} · ${esc(r.title || '')}</b><span class="chip">${esc(r.category || '其他')}</span><span class="spacer"></span><span class="sub">${r.confidence === 'explicit' ? '原文明示' : '归纳推断'}</span></div>
+      <div class="ruleBody">
+        ${line('情境', r.when)}
+        ${line('会怎样做', r.do)}
+        ${line('不会做', r.avoid)}
+        ${line('为什么', r.why)}
+        ${line('例外/边界', r.exceptions)}
+        ${ev.length ? `<div class="ruleLine"><span class="ruleLabel">证据</span><span>${ev.map((s) => `<span class="mono">[场景 ${esc(s)}]</span>`).join(' ')}</span></div>` : ''}
+      </div>
+    </div>`
+  }
+
+  function distillResultBody(r) {
+    const core = r.core || {}
+    const rules = Array.isArray(r.rules) ? r.rules : []
+    const voice = r.voice || {}
+    const stats = r.stats || {}
+    const meta = r.meta || {}
+    const states = Array.isArray(r.states) ? r.states : []
+    const rels = Array.isArray(r.relationships) ? r.relationships : []
+    const ooc = Array.isArray(r.oocRisks) ? r.oocRisks : []
+    const audit = Array.isArray(r.auditNotes) ? r.auditNotes : []
+    const samples = Array.isArray(voice.sampleLines) ? voice.sampleLines : []
+    const vline = (label, val) => val ? `<div class="ruleLine"><span class="ruleLabel">${label}</span><span>${esc(val)}</span></div>` : ''
+    const statChip = (t) => `<span class="chip">${t}</span>`
+    const coreChips = [
+      statChip(`<b>${rules.length}</b> 条规则`),
+      statChip(`S ${stats.rulesS || 0} · A ${stats.rulesA || 0} · B ${stats.rulesB || 0}`),
+      statChip(`场景覆盖 <b>${esc(String(stats.sceneCoverage ?? '—'))}%</b>${stats.totalScenes ? `（${stats.evidenceScenes || 0}/${stats.totalScenes}）` : ''}`),
+      statChip(`引文核验 <b>${stats.quoteRate == null ? '—' : esc(String(stats.quoteRate)) + '%'}</b>${stats.quotesChecked ? `（${stats.quotesVerified || 0}/${stats.quotesChecked}）` : ''}`),
+      statChip(`行为单元 <b>${stats.totalUnits || 0}</b> 条 · 明示 ${stats.unitsExplicit || 0} / 推断 ${stats.unitsInferred || 0}`),
+      statChip(`本次精读 <b>${meta.volumesRun || '—'}</b> / ${meta.volumesTotal || '—'} 卷`),
+    ].join('')
+    return `
+      <div class="chips">${coreChips}</div>
+      ${meta.partial ? `<p class="hint" style="color:#f0a35e">⚠ 这是部分试跑结果（只精读了 ${esc(String(meta.volumesRun || 0))} / ${esc(String(meta.volumesTotal || 0))} 卷），不能当作全量结论；点上方「开始全量蒸馏」生成完整版。</p>` : ''}
+      <p class="hint">模型：${esc([meta.provider, meta.model].filter(Boolean).join(' / ') || '未知')}${meta.reasoningEffort ? ' · 推理 ' + esc(meta.reasoningEffort) : ''} · 运行 <span class="mono">${esc(meta.runId || '')}</span>${meta.finishedAt ? ' · ' + esc(fmtTime(meta.finishedAt)) : ''}</p>
+      <div class="dSec"><h4>一句话内核</h4><div class="dCoreLine">${esc(core.oneLine || '（空）')}</div>${core.essence ? `<div class="dCoreText">${esc(core.essence)}</div>` : ''}</div>
+      ${(core.worldview && core.worldview.length) || (core.motivations && core.motivations.length) || (core.fears && core.fears.length) || (core.contradictions && core.contradictions.length) || core.change ? `<div class="dSec"><h4>核心画像</h4>
+        ${core.worldview && core.worldview.length ? `<div class="ruleLine"><span class="ruleLabel">价值排序</span><div class="grow">${distillList(core.worldview)}</div></div>` : ''}
+        ${core.motivations && core.motivations.length ? `<div class="ruleLine"><span class="ruleLabel">核心动机</span><div class="grow">${distillList(core.motivations)}</div></div>` : ''}
+        ${core.fears && core.fears.length ? `<div class="ruleLine"><span class="ruleLabel">核心恐惧</span><div class="grow">${distillList(core.fears)}</div></div>` : ''}
+        ${core.contradictions && core.contradictions.length ? `<div class="ruleLine"><span class="ruleLabel">矛盾张力</span><div class="grow">${distillList(core.contradictions)}</div></div>` : ''}
+        ${core.change ? `<div class="ruleLine"><span class="ruleLabel">阶段变化</span><span>${esc(core.change)}</span></div>` : ''}
+      </div>` : ''}
+      <div class="dSec"><h4>行为规则 · ${rules.length} 条</h4>${rules.length ? rules.map(distillRuleHTML).join('') : '<p class="empty">没有规则。</p>'}</div>
+      <div class="dSec"><h4>语言与口吻</h4>
+        ${vline('总览', voice.summary)}${vline('语气', voice.tone)}${vline('句式', voice.sentenceStyle)}${vline('用词', voice.diction)}${vline('称呼', voice.address)}${vline('幽默', voice.humor)}${vline('情绪表达', voice.emotion)}
+        ${samples.length ? `<div class="ruleLine"><span class="ruleLabel">示例台词</span><div class="grow">${samples.map((s) => `<div class="dQuote">${s.scene ? `<span class="mono">[场景 ${esc(s.scene)}]</span> ` : ''}${esc(s.quote || '')}${s.note ? `<div class="sub">${esc(s.note)}</div>` : ''}</div>`).join('')}</div></div>` : ''}
+        ${voice.avoid && voice.avoid.length ? `<div class="ruleLine"><span class="ruleLabel">避免说法</span><div class="grow">${distillList(voice.avoid)}</div></div>` : ''}
+        ${!voice.summary && !voice.tone && !voice.sentenceStyle && !voice.diction && !voice.address && !voice.humor && !voice.emotion && !samples.length && !(voice.avoid && voice.avoid.length) ? '<p class="empty">没有语言分析。</p>' : ''}
+      </div>
+      ${states.length ? `<div class="dSec"><h4>情绪与状态切换</h4>${states.map((s) => `<div class="ruleItem"><div class="ruleHead"><b>${esc(s.state)}</b>${s.trigger ? `<span class="sub">触发：${esc(s.trigger)}</span>` : ''}</div><div class="ruleBody">${esc(s.expression)}</div></div>`).join('')}</div>` : ''}
+      ${rels.length ? `<div class="dSec"><h4>关系互动模式</h4>${rels.map((x) => `<div class="ruleItem"><div class="ruleHead"><b>${esc(x.person)}</b>${x.attitude ? `<span class="sub">${esc(x.attitude)}</span>` : ''}</div><div class="ruleBody">${esc(x.pattern || '')}</div></div>`).join('')}</div>` : ''}
+      ${ooc.length ? `<div class="dSec"><h4>OOC 雷区</h4>${distillList(ooc)}</div>` : ''}
+      ${audit.length ? `<div class="dSec"><h4>审计备注</h4>${distillList(audit)}</div>` : ''}
+    `
+  }
+
+  function viewDistill() {
+    const d = S.distill || {}
+    const cfg = d.config || {}
+    const j = d.job || null
+    const running = !!(j && j.status === 'running')
+    const mainRunning = !!(S.job && S.job.status === 'running')
+    const lock = (running || mainRunning) ? 'disabled' : ''
+    const pseudo = distillPseudoSettings(cfg)
+    const route = d.route || {}
+    const avail = !!d.available
+    const target = d.targetChar || ''
+    const targetAliases = Array.isArray(d.targetAliases) ? d.targetAliases : []
+    const volsCount = Number(d.volumesCount) || 0
+    const estCalls = volsCount + 1 + (cfg.auditPass !== false ? 1 : 0)
+    const jp = distillStatusPill(j)
+    const pct = j ? (j.status === 'done' ? 100 : (j.percent || 0)) : 0
+    const volList = (j && Array.isArray(j.volumes) && j.volumes.length) ? j.volumes : (Array.isArray(d.volumes) ? d.volumes.map((v) => ({ id: v.id, scenes: v.scenes, chars: v.chars, status: 'pending' })) : [])
+    const r = distillResult
+    const resMeta = (r && r.meta) || (d.result && d.result.meta) || {}
+    return `<section>
+      <h2>⑦ 角色行为蒸馏 <span class="sub">不是设定百科：从原作对话提炼「在什么情境下，会怎样做、怎么说、为什么」的可执行行为规律</span></h2>
+      <div class="card">
+        <div class="cardHead"><h3>🧬 这是什么</h3><span class="pill ${d.hasResult ? 'ok' : ''}">${d.hasResult ? '已有蒸馏结果' : '尚无蒸馏结果'}</span></div>
+        <p class="summary">角色资料卡回答「她是谁」，行为蒸馏回答「她在具体情境下会怎么做」。系统按篇把角色相关对话切卷 → 每卷逐场精读写行为笔记 → 汇总归并成带优先级的规则 → 独立审计修订 → 导出可直接粘贴给角色扮演模型的行为提示词。</p>
+        <div class="chips">
+          <span class="chip">角色 <b>${esc(target || '未填写')}</b></span>
+          ${targetAliases.length ? `<span class="chip">其他称呼 <b>${esc(targetAliases.join('、'))}</b></span>` : ''}
+          <span class="chip">匹配场景 <b>${esc(fmt(d.targetMatched || 0))}</b> / ${esc(fmt(d.scenes || 0))} 场</span>
+          <span class="chip">分卷 <b>${esc(String(volsCount))}</b> 卷 · 每卷约 ≤ ${esc(String(cfg.maxVolumeChars || 48000))} 字符</span>
+          <span class="chip">全量预计 <b>${esc(String(estCalls))}</b> 次调用（${esc(String(volsCount))} 卷精读 + 1 归并${cfg.auditPass !== false ? ' + 1 审计' : ''}）</span>
+        </div>
+        <p class="hint">与 ①–⑥ 的四区块资料提炼互相独立，<b>不会修改那些结果</b>。${avail ? `当前可分卷对话：<span class="mono">${esc(d.mdDir || '')}</span>` : '当前还没有可分卷对话 Markdown：开始蒸馏时会自动整理（只读取原始文本，不改动原始文件）。'}</p>
+        ${!target ? `<p class="hint" style="color:#f0a35e">⚠ 还没有设置提炼对象。请先到 ④ 运行页填写角色名和其他称呼并保存。</p>` : ''}
+        ${mainRunning ? `<p class="hint" style="color:#f0a35e">⚠ ④ 运行页有提炼任务正在运行，蒸馏需要等它结束后才能开始。</p>` : ''}
+        <div class="row" style="margin-top:8px"><button id="bGotoRunTarget" class="btn small">去 ④ 设置提炼对象 / 其他称呼 →</button></div>
+      </div>
+      <div class="card">
+        <div class="cardHead"><h3>模型与参数</h3><span class="pill">${route.provider ? esc(route.provider + ' / ' + route.model) : '自动选择'}</span></div>
+        <div class="grid3">
+          <div class="field"><label>模型（留空 = 沿用 ④ 运行页）</label><select id="dModel" ${running ? 'disabled' : ''}>${distillModelOptions()}</select></div>
+          <div class="field"><label>推理强度（思考预算）</label><select id="dReasoning" ${running ? 'disabled' : ''}>${reasoningOptions(pseudo)}</select></div>
+          <div class="field"><label>每卷最多字符数（6000–200000）</label><input id="dMaxChars" type="number" min="6000" max="200000" step="1000" value="${esc(cfg.maxVolumeChars || 48000)}" ${running ? 'disabled' : ''}></div>
+        </div>
+        <p class="hint" id="dReasoningHint">${esc(reasoningHint(pseudo))}</p>
+        <div class="field" style="margin-top:8px"><label>本次侧重（可选，会加进每卷精读提示；例如「重点观察她谈到轮回与爱意时的语气变化」）</label><textarea id="dFocus" rows="2" maxlength="3000" placeholder="可不填。填写后模型会更留意这些方面，但不会忽略其他行为证据。" ${running ? 'disabled' : ''}>${esc(cfg.focus || '')}</textarea></div>
+        <div class="row" style="margin-top:8px"><label class="check"><input type="checkbox" id="dAudit" ${cfg.auditPass !== false ? 'checked' : ''} ${running ? 'disabled' : ''}><span>独立审计（额外 1 次调用：对照证据审查规则、删过度推断、补漏）</span></label><span class="spacer"></span><span class="sub">${avail ? `匹配到角色场景 ${esc(fmt(d.targetMatched || 0))} / ${esc(fmt(d.scenes || 0))} 场` : ''}</span></div>
+        <div class="row" style="margin-top:8px"><button id="bDistillSaveCfg" class="btn" ${running ? 'disabled' : ''}>保存蒸馏参数</button><span class="spacer"></span><span class="sub">参数与 ④ 运行页的模型/推理设置相互独立；这里留空模型则实时沿用 ④ 当前模型。</span></div>
+        <p class="hint">推理 token 计入输出上限，选最高档会更慢但分析更充分。修改「每卷最多字符数」后，实际分卷与预计调用以开始运行时的切分为准。</p>
+      </div>
+      <div class="card">
+        <div class="cardHead"><h3>蒸馏任务</h3><span id="dJobState" class="pill ${jp.c}">${esc(jp.t)}</span></div>
+        <div class="barWrap"><div id="dBarFill" class="barFill" style="width:${pct}%"></div></div>
+        <p id="dProgressText" class="summary">${esc(distillProgressText(j))}</p>
+        <div id="dVolumes" class="chips">${distillVolumesHTML(volList)}</div>
+        <div id="dRunLog" class="log" style="margin-top:8px">${esc((j && j.logs ? j.logs : []).join('\n'))}</div>
+        <div class="row" style="margin-top:10px">
+          <button id="bDistillRun" class="btn primary" ${(running || mainRunning) ? 'disabled' : ''}>✦ 开始全量蒸馏</button>
+          <button id="bDistillTrial" class="btn" ${(running || mainRunning) ? 'disabled' : ''}>试跑第 1 卷</button>
+          <button id="bDistillCancel" class="btn danger" ${running ? '' : 'disabled'}>停止蒸馏</button>
+          <span class="spacer"></span>
+          ${d.hasResult ? '<span class="sub">结果会自动保存并导出</span>' : ''}
+        </div>
+        <p class="hint">「试跑第 1 卷」只精读第 1 卷并归并 / 审计（约 3 次调用），结果标记为「部分试跑」，会覆盖当前蒸馏结果（旧结果自动快照）。正式全量会重读全部卷并覆盖试跑结果。全量预计调用超过 24 次时会二次确认。</p>
+        ${d.hasResult && resMeta.partial ? `<p class="hint" style="color:#f0a35e">⚠ 当前保存的是试跑结果（只跑了 ${esc(String(resMeta.volumesRun || 0))} / ${esc(String(resMeta.volumesTotal || 0))} 卷），不是全量。点「开始全量蒸馏」生成完整版。</p>` : ''}
+      </div>
+      ${d.hasResult ? `<div class="card">
+        <div class="cardHead"><h3>🧬 蒸馏结果</h3><span class="pill ok">${esc((r && r.targetChar) || target)}${resMeta.partial ? ' · 试跑' : ' · 全量'}</span><span class="sub">更新于 ${esc(fmtTime((r && r.updatedAt) || (d.result && d.result.updatedAt)))}</span></div>
+        ${r ? `<div id="distillResultBody">${distillResultBody(r)}</div>` : `<p class="empty">正在读取蒸馏结果… <button id="bDistillReloadResult" class="btn small">重新读取</button></p>`}
+        ${r ? `<div class="row" style="margin-top:12px">
+          <button id="bDistillCopyCore" class="btn">复制精简行为提示词</button>
+          <button id="bDistillCopyFull" class="btn">复制完整行为提示词</button>
+          <button id="bDistillEdit" class="btn small">${distillEdit ? '收起 JSON 编辑' : '编辑 JSON'}</button>
+          <span class="spacer"></span><span class="sub">提示词：精简 ${esc(fmt(resMeta.promptChars ? resMeta.promptChars.core : 0))} 字符 · 完整 ${esc(fmt(resMeta.promptChars ? resMeta.promptChars.full : 0))} 字符</span>
+        </div>` : ''}
+        ${distillEdit && r ? `<div style="margin-top:10px"><textarea id="dEditJson" rows="20" spellcheck="false" class="mono">${esc(JSON.stringify(r, null, 2))}</textarea><div class="row" style="margin-top:8px"><button id="bDistillSaveJson" class="btn primary small">保存编辑</button><button id="bDistillCancelJson" class="btn small">取消</button><span class="sub">保存前会自动快照旧结果；规则统计按当前证据清单重新计算。</span></div></div>` : ''}
+        <div class="row" style="margin-top:12px;border-top:1px dashed var(--line);padding-top:10px">
+          <input id="dOutDir" class="grow mono" value="${esc(distillExportDir || resMeta.exportDir || '')}" placeholder="导出文件夹路径（留空使用默认导出位置）">
+          <button id="bDistillExport" class="btn primary" ${running ? 'disabled' : ''}>导出全部文件</button>
+          <button id="bDistillReveal" class="btn" ${running ? 'disabled' : ''}>📁 打开导出目录</button>
+        </div>
+        <p class="hint">已导出 ${Array.isArray(resMeta.exportFiles) ? resMeta.exportFiles.length : 0} 个文件到 <span class="mono">${esc(resMeta.exportDir || '（尚未导出）')}</span>。导出包包含精简 / 完整行为提示词、行为规则 Markdown、完整 JSON 与证据清单，可直接把精简版粘贴给角色扮演模型。</p>
+        ${Array.isArray(resMeta.exportFiles) && resMeta.exportFiles.length ? `<div class="chips">${resMeta.exportFiles.map((f) => `<span class="chip" title="${esc(String(f.chars || ''))} 字符">${esc(f.file || '')}</span>`).join('')}</div>` : ''}
+      </div>` : ''}
+    </section>`
+  }
+
+  function collectDistillCfg() {
+    const cfg = {}
+    const sel = $('dModel') ? $('dModel').value : ''
+    if (sel) { const i = sel.indexOf('::'); cfg.provider = sel.slice(0, i); cfg.model = sel.slice(i + 2) }
+    else { cfg.provider = ''; cfg.model = '' }
+    if ($('dReasoning')) cfg.reasoningEffort = $('dReasoning').value || 'auto'
+    cfg.maxVolumeChars = Number($('dMaxChars').value) || 48000
+    cfg.auditPass = $('dAudit').checked
+    cfg.focus = $('dFocus').value.trim()
+    return cfg
+  }
+
+  async function saveDistillCfg() {
+    const r = await postJSON('/api/distill/config', collectDistillCfg())
+    if (!r || !r.ok) { toast('❌ ' + ((r && r.error) || '保存蒸馏参数失败')); return false }
+    setState(r.state)
+    return true
+  }
+
+  function updateDistillDynamic() {
+    if (!S || tab !== 'distill') return
+    const d = S.distill || {}
+    const j = d.job || null
+    const running = !!(j && j.status === 'running')
+    const pct = j ? (j.status === 'done' ? 100 : (j.percent || 0)) : 0
+    const fill = $('dBarFill'); if (fill) fill.style.width = pct + '%'
+    const pt = $('dProgressText'); if (pt) pt.textContent = distillProgressText(j)
+    const js = $('dJobState'); if (js) { const sp = distillStatusPill(j); js.textContent = sp.t; js.className = 'pill ' + sp.c }
+    const lg = $('dRunLog'); if (lg) { const txt = (j && j.logs ? j.logs : []).join('\n'); if (lg.textContent !== txt) { lg.textContent = txt; lg.scrollTop = lg.scrollHeight } }
+    const vw = $('dVolumes')
+    if (vw && j && Array.isArray(j.volumes)) { const sig = j.volumes.map((v) => v.status).join(','); if (vw.dataset.sig !== sig) { vw.dataset.sig = sig; vw.innerHTML = distillVolumesHTML(j.volumes) } }
+    const br = $('bDistillRun'); if (br) br.disabled = running || !!(S.job && S.job.status === 'running')
+    const bt = $('bDistillTrial'); if (bt) bt.disabled = running || !!(S.job && S.job.status === 'running')
+    const bc = $('bDistillCancel'); if (bc) bc.disabled = !running
+  }
+
+  function bindDistill() {
+    if ($('bGotoRunTarget')) $('bGotoRunTarget').onclick = () => setTab('run')
+    if ($('dModel')) $('dModel').onchange = async () => {
+      const ok = await saveDistillCfg()
+      if (ok) { toast('蒸馏模型已保存'); render() }
+    }
+    if ($('bDistillSaveCfg')) $('bDistillSaveCfg').onclick = async () => {
+      const ok = await saveDistillCfg()
+      if (ok) { toast('蒸馏参数已保存'); render() }
+    }
+    const runDistill = async (trial) => {
+      if (busy) return
+      if (!trial && !(S.distill && S.distill.targetChar)) { toast('请先设置提炼对象（角色名）'); return }
+      if (trial && !confirm('试跑只精读第 1 卷（约 3 次调用），生成的是「部分试跑」结果，会覆盖当前蒸馏结果（旧结果自动快照）。继续？')) return
+      busy = true
+      try {
+        if (!(await saveDistillCfg())) return
+        const payload = trial ? { limitVolumes: 1 } : {}
+        let r = await postJSON('/api/distill', payload)
+        if (r && r.needConfirm) {
+          if (!confirm(r.error || '预计调用次数较多，确定继续？')) return
+          r = await postJSON('/api/distill', Object.assign({}, payload, { confirm: true }))
+        }
+        if (!r || !r.ok) { toast('❌ ' + ((r && r.error) || '启动蒸馏失败')); return }
+        if (r.state) setState(r.state)
+        else { const st = await getJSON('/api/state'); if (st && st.ok) setState(st) }
+        toast(trial ? '🧪 试跑第 1 卷已开始' : '🧬 角色行为蒸馏已开始')
+        render()
+      } catch (e) { toast('❌ ' + ((e && e.message) || e)) }
+      finally { busy = false }
+    }
+    if ($('bDistillRun')) $('bDistillRun').onclick = () => runDistill(false)
+    if ($('bDistillTrial')) $('bDistillTrial').onclick = () => runDistill(true)
+    if ($('bDistillCancel')) $('bDistillCancel').onclick = async () => {
+      const r = await postJSON('/api/distill/cancel', {})
+      if (r && r.state) setState(r.state)
+      toast((r && r.message) || (r && r.ok ? '已请求停止蒸馏' : '当前没有正在运行的蒸馏任务'))
+      render()
+    }
+    if ($('bDistillReloadResult')) $('bDistillReloadResult').onclick = async () => { await loadDistillResult(); render() }
+    const copyPrompt = async (variant) => {
+      try {
+        const r = await getJSON('/api/distill/prompt?variant=' + variant)
+        if (!r || !r.ok) return toast('❌ ' + ((r && r.error) || '读取提示词失败'))
+        await navigator.clipboard.writeText(r.text || '')
+        toast(`已复制${variant === 'core' ? '精简' : '完整'}行为提示词（${fmt((r.text || '').length)} 字符）`)
+      } catch (e) { toast('❌ 复制失败：' + ((e && e.message) || e)) }
+    }
+    if ($('bDistillCopyCore')) $('bDistillCopyCore').onclick = () => copyPrompt('core')
+    if ($('bDistillCopyFull')) $('bDistillCopyFull').onclick = () => copyPrompt('full')
+    if ($('bDistillEdit')) $('bDistillEdit').onclick = async () => {
+      distillEdit = !distillEdit
+      if (distillEdit && !distillResult) await loadDistillResult()
+      render()
+    }
+    if ($('bDistillCancelJson')) $('bDistillCancelJson').onclick = () => { distillEdit = false; render() }
+    if ($('bDistillSaveJson')) $('bDistillSaveJson').onclick = async () => {
+      const raw = $('dEditJson') ? $('dEditJson').value : ''
+      let parsed
+      try { parsed = JSON.parse(raw) } catch (e) { return toast('❌ JSON 解析失败：' + ((e && e.message) || e)) }
+      const r = await postJSON('/api/distill/save', { result: parsed })
+      if (!r || !r.ok) return toast('❌ ' + ((r && r.error) || '保存蒸馏结果失败'))
+      if (r.result) distillResult = r.result
+      if (r.state) setState(r.state)
+      distillEdit = false
+      toast('蒸馏结果已保存（旧结果已自动快照）')
+      render()
+    }
+    if ($('bDistillExport')) $('bDistillExport').onclick = async () => {
+      const outDir = $('dOutDir') ? $('dOutDir').value.trim() : ''
+      const r = await postJSON('/api/distill/export', { outDir })
+      if (!r || !r.ok) return toast('❌ ' + ((r && r.error) || '导出失败'))
+      distillExportDir = r.outDir || ''
+      if (r.state) setState(r.state)
+      await loadDistillResult()
+      toast(`已导出 ${r.files ? r.files.length : 0} 个文件 → ${r.outDir}`)
+      render()
+    }
+    if ($('bDistillReveal')) $('bDistillReveal').onclick = async () => {
+      const outDir = $('dOutDir') ? $('dOutDir').value.trim() : ''
+      const r = await postJSON('/api/distill/reveal', { outDir })
+      toast(r && r.ok ? '已在资源管理器中打开导出目录' : '❌ ' + ((r && r.error) || '打开目录失败'))
+    }
   }
 
   /* ------------------------------ ⑤ 结果 ------------------------------ */
@@ -1249,6 +1591,11 @@ st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched
       const st = await getJSON('/api/state')
       if (st && st.ok) setState(st)
     } catch (e) {}
+    if (t === 'distill') {
+      distillEdit = false
+      await loadDistillResult()
+      ensureCatalog(false)
+    }
     render()
     window.scrollTo(0, 0)
   }
@@ -1274,6 +1621,18 @@ st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched
         }
         if (tab === 'results' && dirty.size) { setState(st); pendingRender = true; updateTopStatusOnly(); return }
         if (tab === 'results' || tab === 'export' || tab === 'ingest' || tab === 'clean') { setState(st, { resetBlocks: true }); render(); return }
+        if (tab === 'distill') {
+          const prevResultAt = (S.distill && S.distill.result && S.distill.result.updatedAt) || ''
+          const wasStatus = (S.distill && S.distill.job && S.distill.job.status) || ''
+          setState(st)
+          const nowResultAt = (st.distill && st.distill.result && st.distill.result.updatedAt) || ''
+          if (nowResultAt && nowResultAt !== prevResultAt) await loadDistillResult()
+          const nowStatus = (st.distill && st.distill.job && st.distill.job.status) || ''
+          const active = document.activeElement
+          const typing = active && active.closest && active.closest('#main') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)
+          if (wasStatus !== nowStatus || !typing) render(); else updateDistillDynamic()
+          return
+        }
         setState(st)
       } catch (e) { /* 忽略瞬时网络错误 */ } finally { pollBusy = false }
     }, 1500)
@@ -1289,7 +1648,8 @@ st.volume ? [st.volume.volumesCount, st.volume.estCalls, st.volume.targetMatched
     document.querySelectorAll('#nav button[data-tab]').forEach((b) => { b.onclick = () => setTab(b.dataset.tab) })
     $('btnRefresh').onclick = async () => {
       const st = await getJSON('/api/state'); if (st && st.ok) { setState(st, { resetBlocks: tab !== 'blocks' }); render(); toast('已刷新') }
-      if (tab === 'run') { catalog = null; ensureCatalog(true) }
+      if (tab === 'run' || tab === 'distill') { catalog = null; ensureCatalog(true) }
+      if (tab === 'distill') { await loadDistillResult(); render() }
     }
     $('btnOpenBrowser').onclick = () => { if (S && S.webUrl) window.open(S.webUrl, '_blank', 'noopener') }
     try {

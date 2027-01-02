@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/sandshiro093/dsh-golden-courtyard-forge)](https://github.com/sandshiro093/dsh-golden-courtyard-forge/releases)
 
-把一份角色资料数据集（如爱莉希雅官方文本）变成可直接使用的角色素材：**识别数据集（散装目录 / 规范目录两种模式）→ 可选整理成规范目录 → 清洗分块 → 四区块提炼（角色信息 / 原作对话语言模式 / 背景故事 / 角色深度设计；三种方式：🧩 分卷全读（推荐 · 默认）/ ⚡ 取样提取（极速）/ 🧱 全量提取（分块，不推荐））→ 可选质量审核 → 导出 4 份分区 Markdown、SillyTavern 世界书 JSON、角色卡 JSON（chara_card_v2）、全量数据 JSON、证据清单 JSON**（可导出到默认目录，也可自选任意文件夹）。
+把一份角色资料数据集（如爱莉希雅官方文本）变成可直接使用的角色素材：**识别数据集（散装目录 / 规范目录两种模式）→ 可选整理成规范目录 → 清洗分块 → 四区块提炼（角色信息 / 原作对话语言模式 / 背景故事 / 角色深度设计；三种方式：🧩 分卷全读（推荐 · 默认）/ ⚡ 取样提取（极速）/ 🧱 全量提取（分块，不推荐））→ 可选质量审核 → 导出 4 份分区 Markdown、SillyTavern 世界书 JSON、角色卡 JSON（chara_card_v2）、全量数据 JSON、证据清单 JSON**（可导出到默认目录，也可自选任意文件夹）。v1.8.0 起新增独立的 **⑦ 角色行为蒸馏**：不改动四区块结果，从原作对话提炼「什么情境下会怎样做、怎么说、为什么」的行为约束与角色扮演系统提示词。
 
 界面、API 与数据结构详见 [docs/DETAIL.md](./docs/DETAIL.md)。
 
@@ -65,6 +65,7 @@ git clone https://github.com/sandshiro093/dsh-golden-courtyard-forge.git
 - **🎯 提炼对象（角色名，v1.3.0）**：④ 运行页顶部有「提炼对象（角色名）」输入框（默认 `爱莉希雅`，存 `state.targetChar`；接口/工具参数 `targetChar`）。所有区块要点、总指令、特别要求里的 `{{char}}` / `{{charEn}}` 等占位符都会**绑定成这个名字**，并在提示词最前面加入「提炼对象（唯一中心）」约束：只记录该角色本人的设定、经历、语言与行为；其他角色的属性、经历、台词只有在直接说明与该角色的关系 / 对方态度 / 对其影响时才作为证据引用并必须写明归属，不得写成该角色本人的；`dialogue` 只提炼其本人发言（别人的口癖不算）；`depth` 只分析其本人表现；终审 `auditPrompt` 也会复核有没有把别人的信息写成对象的。**极速抽样不再写死爱莉希雅**：`pickFastScenes` 按目标角色重算——`dialogue` 只取该角色有发言的场景，`depth`/`profile` 取其发言或正文提及的场景，对话伙伴奖励也排除目标本人；`/api/state.fast` 新增 `targetChar` 与 `targetMatched`（含说话或提及的场数）。角色名为空或对话 Markdown 里完全没有该角色（如名字写法不一致）时拒绝开始极速提炼并提示。修改角色名后，若导出名 / 世界书关键词仍是默认或跟随旧名，会一并跟随新名。实测（2026-12-23，target=爱莉希雅）：对话 55 场 / 13.0 万字符、深度抽样 45 场 / 9.7 万字符、profile 33 场 / 6.5 万字符（与旧版一致）；换成 `凯文` 时对话抽样 82 场 / 12.6 万字符、profile 28 场 / 6.5 万字符，确认抽样随角色变化。自测：`tools/test_target.mjs`（24 项断言全部 PASS）。
 - **质量审核（终审）**：可在设置里开关；开启后在每个区块归并完成后追加一次审计补漏，失败时保留修订前结果。
 - **🌐 角色其他称呼 / 别名联想（v1.7.0）**：同一个角色在剧情里可能有不同身份名、化名、昵称（例如昔涟在剧情中的「德谬歌」「迷迷」）。④ 运行页「提炼对象」下新增「其他称呼（别名）」输入框，可手工填写；点 **「🌐 联网联想其他称呼」**（`POST /api/aliases/generate {targetChar}`，需 `x-courtyard-forge: 1` 头）会读取当前对话数据里的疑似称呼线索，再联网检索 **Fandom 社区 wiki**（角色条目 wikitext 中的信息栏字段：真名 / 称号 / 形态 / 种族等，并追查一个相关形态条目；Bing RSS 仅作缺页补充；请求走系统代理，使用 DSH 自带 undici），与模型知识一起生成候选，返回 `{ok, targetChar, aliases, saved:false, model, reasoningEffort, raw, elapsedMs, web:{ok, note, items}, webDebug}`，填入输入框供**手动修改**，点「保存其他称呼」才生效（`POST /api/config {targetChar, targetAliases:[...]}`，也接受别名参数 `aliases`）。别名按提炼对象本名存入 `state.aliasMap[角色名]`（保留 `targetChar` 同时存 `targetAliases`），传 `[]` 可清除。最多 12 个、每个 ≤ 12 字；自动去掉引号、排除与角色名相同的项，并忽略大小写去重。保存后：分卷全读 / 极速提取 / 分块全量的全部提示词（逐场笔记、补读、归并、极速、分块、终审）都会加入「同一角色的其他称呼 / 别名：……与「本名」视为同一角色，统一归属到本名；原文里也可能以 别名 等称呼出现」的约束；`targetStatsFor` / `pickFastScenes` 把别名说话人的台词计入目标角色并统计别名提及，别名场景也会进入分卷全读与极速抽样的目标命中；`/api/state.settings.targetAliases`、`aliasMap`、`/api/state.volume|fast.targetMatched` 会反映。别名不参与 `{{char}}` 占位符替换，只用于扩大剧情命中。实测昔涟：模型给出 12 个候选（含 `迷迷 / Mem / 德谬歌 / Demiurge / PhiLia093` 等）；筛选保存 `德谬歌 / 迷迷 / PhiLia093` 后，命中场景 **233 → 415**（共 542 场）。
+- **🧬 角色行为蒸馏（⑦ 蒸馏，v1.8.0）**：角色资料卡回答「她是谁」，行为蒸馏回答「她在具体情境下会怎么做」。左侧新增独立的 **⑦ 蒸馏** 页签，**不会修改 ①–⑥ 的四区块资料提炼结果**。读取当前提炼对象（含已保存的其他称呼 / 别名）在可分卷对话 Markdown 中的场景，按篇切成每卷 ≤ 4.8 万字符（`maxVolumeChars` 可在 6000–200000 调整）→ 每卷 1 次模型调用逐场精读，输出带 `[场景 Sxxxx]` 证据的行为单元（情境 / 会怎样做 / 不会做 / 为什么 / 例外边界）、口吻样例、关系观察与 OOC 风险 → 全部卷笔记 1 次**归并**成「一句话内核 + 价值排序 / 核心动机 / 核心恐惧 / 矛盾张力 / 阶段变化 + S/A/B 三级行为规则（最多 36 条）」→ 可选 **1 次独立审计**（对照证据校正规则、删臆断、补边界）→ 编译成可直接粘贴给角色扮演模型的系统提示词。每卷笔记最多 6 条行为单元，笔记 / 归并 / 审计输出上限 8000 / 16000 / 16000 tokens；模型调用沿用重试、预算升级与推理强度控制（蒸馏可单独指定 provider / model / reasoningEffort，留空则沿用 ④ 运行页模型）。页面支持「✦ 开始全量蒸馏」「试跑第 1 卷」「停止蒸馏」、逐卷进度与实时日志；完成后显示规则数、S/A/B 分布、场景覆盖、引文核验率、核心画像、可折叠规则卡，并可「编辑 JSON」「复制精简 / 完整行为提示词」「导出全部文件」。试跑（`limitVolumes`）只精读前 N 卷，结果带「部分试跑」警告，不会当作全量结论。每次运行自动导出 **8 个文件 + `manifest.json`** 到 `courtyard_forge/distill/exports/<runId>/`：`<角色>_行为约束集.md`、`<角色>_行为约束集.json`、`<角色>_角色扮演系统提示词-完整版.md`、`<角色>_角色扮演系统提示词-精简版.md`、`behavior_units.jsonl`、`evidence.json`、`full.json`、`<角色>_蒸馏报告.md`。接口：`POST /api/distill`、`POST /api/distill/cancel`、`GET /api/distill/result`、`GET /api/distill/prompt?variant=full|core`、`POST /api/distill/config|save|export|reveal`；Agent 工具 `action="distill"` / `"distill-cancel"`（可传 `limitVolumes`、`focus`、`maxVolumeChars`、`auditPass`、`confirm`、`outDir`）。真实试跑（2027-01-02，live 1.8.0，爱莉希雅，`zai/glm-5.4`、推理 `low`，1/20 卷 / 52 场 / 47260 字符）：3/3 次调用（精读 24.9s → 归并 39.5s → 独立审计 30.6s）共 95 秒，得到 17 条规则（S 5 / A 9 / B 3）、6 条行为单元、6 条口吻样例，引文核验 19/20；UI 的结果渲染、编辑 JSON 保存（自动快照）、导出 8 个文件全部通过。
 - **导出格式（v1.5.0 起为下拉选择）**：`all`（全部格式：4 份分区 Markdown + 世界书 + 角色卡 + 全量数据 + 证据清单，默认）、`md`（**四个分区各一份独立 `.md`**：`01_<分区标题>_<名称>.md` … `04_<分区标题>_<名称>.md`，不再合并成一个 md）、`worldbook`（SillyTavern 世界书 JSON，43 字段；四个分区为 4 个条目）、`card`（chara_card_v2 + character_book）、`full`（全量数据 JSON）、`evidence`（证据清单 JSON）。`formats` 数组仍可一次传多个（如 `["md","worldbook"]`），后端兼容；界面下拉选「四个分区 Markdown」只生成 4 份 md。
 - **可选导出位置（v1.5.0）**：⑥ 导出页「导出位置」输入框 `#exDir` 接受绝对路径或相对工作目录的路径；「📁 选择文件夹…」打开内置文件夹浏览器（`GET /api/fs?path=` 列目录、`POST /api/mkdir {parent,name}` 新建文件夹、`✓ 选择此文件夹` 把当前路径填入输入框）；「恢复默认」清空。留空 = 默认 `courtyard_forge/exports/<runId>/`；填了文件夹后导出文件**直接放在该文件夹里**（`manifest.json` 也在其中），不建子目录（若选的是某个 run 目录会覆盖该 run 的旧导出文件）。目标已存在同名文件会覆盖；`outDir` 若指向一个已存在的文件则报错。设置保存于 `state.settings.exportDir`，界面保存 / 导出都会记住；历史记录会标「自定义目录」并按 `outDir` 去重（同一物理目录的重复导出只显示最新一条，`id` 即该目录路径）。API 也可用 `outDir` 参数；工具参数 `outDir` 传空字符串 = 默认位置。相对路径按工作区解析；目录由 `os.homedir()` 等计算（用户主目录、此电脑 = 根盘符列表）。
 - **世界书可调**：注入位置 0–7（角色定义前/后、作者注释前/后、@D 深度、@D 示例消息前/后、Outlet）、深度、角色、顺序、主关键词、Outlet 名。
@@ -86,6 +87,7 @@ results.json      各区块结果、版本历史、运行历史
 runs/<runId>/     每次提炼的 status.json / meta.json / 各区块中间 .md
 exports/<runId>/  默认位置导出的文件 + manifest.json（⑥ 导出页「历史导出记录」枚举这里的每个子目录）
 （自定义目录导出时，8 个文件 + manifest.json 直接写入你选中的文件夹，同时也会出现在历史导出记录里）
+distill/          角色行为蒸馏（v1.8.0）：result.json / evidence.json / last_job.json / runs/<runId>/（raw、notes、merge、audit）/ exports/<runId>/（8 个文件 + manifest.json）/ versions/（手动编辑前快照）
 ```
 
 `workspaceDir`（工作区根）默认自动探测：优先「已经用过本工坊（有 `courtyard_forge/state.json`）」的 DSH 工作区，其次是放着 `char_info.md` / `dataset` 的工作区，最后取列出的第一个工作区。想固定到某个目录，可以在 DSH profile 的 `cordis.patch.yml` 里覆盖（示例）：
@@ -101,16 +103,18 @@ exports/<runId>/  默认位置导出的文件 + manifest.json（⑥ 导出页「
 
 ## Agent 工具
 
-Host 还注册了 `courtyard_forge` 工具，参数 `action`：`status`、`scan`、`organize`、`organize-volume`（把当前数据集自动整理成可分卷全读的对话 Markdown）、`import`、`extract`（分块全量，不推荐）、`fast`（取样提取，极速）、`volume`（分卷全读，推荐默认）、`export`、`cancel`、`models`、`clear-corpus`、`spec`、`set-mode`（另有 `mode`、`dir`、`formats`、`blocks`、`provider`、`model`、`targetChar`、`auditPass`、`confirm`、`autoOrganize`、`outDir`）。`mode` 为 `loose`（散装目录）或 `structured`（规范目录），给出时同时切换当前识别模式；`spec` 返回整理说明全文；`set-mode` 切换并重新识别；`volume` 走分卷全读（缺少可分卷 Markdown 时会先自动整理再开始；`blocks` 可只跑指定区块，即使已有结果；`confirm` 用于 >24 次调用的确认）；`targetChar` 给出时为本次 `extract` / `fast` / `volume` 指定提炼对象（角色名）并保存为当前配置；`export` 的 `formats` 可传 `all` 或五格式任意组合，`outDir` 给出时导出到该文件夹（空字符串 = 默认 `exports/<runId>/`；省略则沿用界面保存的导出位置设置）。
+Host 还注册了 `courtyard_forge` 工具，参数 `action`：`status`、`scan`、`organize`、`organize-volume`（把当前数据集自动整理成可分卷全读的对话 Markdown）、`import`、`extract`（分块全量，不推荐）、`fast`（取样提取，极速）、`volume`（分卷全读，推荐默认）、`distill`（角色行为蒸馏）、`distill-cancel`（停止蒸馏）、`export`、`cancel`、`models`、`clear-corpus`、`spec`、`set-mode`（另有 `mode`、`dir`、`formats`、`blocks`、`provider`、`model`、`targetChar`、`auditPass`、`confirm`、`restart`、`autoOrganize`、`outDir`、`focus`、`maxVolumeChars`、`limitVolumes`）。`mode` 为 `loose`（散装目录）或 `structured`（规范目录），给出时同时切换当前识别模式；`spec` 返回整理说明全文；`set-mode` 切换并重新识别；`volume` 走分卷全读（缺少可分卷 Markdown 时会先自动整理再开始；`blocks` 可只跑指定区块，即使已有结果；`confirm` 用于 >24 次调用的确认）；`targetChar` 给出时为本次 `extract` / `fast` / `volume` / `distill` 指定提炼对象（角色名）并保存为当前配置；`export` 的 `formats` 可传 `all` 或五格式任意组合，`outDir` 给出时导出到该文件夹（空字符串 = 默认 `exports/<runId>/`；省略则沿用界面保存的导出位置设置）。`distill` 从原作对话提炼行为约束集与角色扮演提示词，可传 `limitVolumes`（只跑前 N 卷试跑）、`focus`（额外关注点）、`maxVolumeChars`（每卷上限）、`auditPass`（是否独立审计）、`reasoningEffort`、`outDir`；预计调用超过 24 次需 `confirm:true`，完成后自动导出 8 个文件 + `manifest.json`。`distill-cancel` 停止当前蒸馏任务。
 
 ## 开发与自测
 
 ```bash
 node tests/smoke.mjs      # 最小冒烟测试：不需要数据集、DSH 或模型；Node.js >= 20
+node tests/distill.test.mjs         # 角色行为蒸馏纯函数：提示词 / 归一化 / 统计 / 编译 / 报告（35 项）
+node tests/distill_engine.test.mjs  # 角色行为蒸馏引擎端到端：假模型跑完精读 → 归并 → 审计 → 导出（12 项）
 node --check lib/engine.js   # 所有 JS 都是 ES module，可单独做语法检查
 ```
 
-GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在每次 push / PR 时运行全部 JS 语法检查和冒烟测试。完整自测（605 场对话数据集、不调用真实模型的引擎冒烟 / 分卷 / 识别模式 / 角色名测试）放在作者的工作区 `tools/` 下，不在本仓库中（依赖私有数据集）。
+GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在每次 push / PR 时运行全部 JS 语法检查、冒烟测试与行为蒸馏的两套测试。完整自测（605 场对话数据集、不调用真实模型的引擎冒烟 / 分卷 / 识别模式 / 角色名测试）放在作者的工作区 `tools/` 下，不在本仓库中（依赖私有数据集）。
 
 版本变更见 [CHANGELOG.md](./CHANGELOG.md)。
 
@@ -121,6 +125,7 @@ GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在每�
 - `/api/state` 会附带 `detectMode`、`detectModes`、`spec`（整理说明全文，约 2 KB）与 `detection.fileList`（散装目录时列出全部文本文件相对路径，供界面显示「目录内的所有文件」）。
 - 极速抽样的「角色匹配」是**精确匹配**：说话人必须与输入的角色名或其已保存的其他称呼（别名）完全一致，正文按这些名字做子串提及计数；默认不自动识别昵称、翻译名或「爱莉」「Elysia」这类写法差异——需要识别时请用 v1.7.0 的「🌐 联网联想其他称呼」，把确认后的别名保存（最多 12 个、每个 ≤ 12 字）。如果本名和别名在语料里都找不到（`targetMatched = 0`），`fast` 会直接报错提示检查写法；`dialogue` 抽样需要该角色（或别名）有台词的场景，如果只会被提及而从不说话，对该区块会报抽样为空并建议改用普通提炼（普通提炼不依赖对话 md，仍会用本名 + 已保存别名做提示词焦点约束）。已核对：`爱莉希雅` 的结果与旧版硬编码版完全一致（55/45/33 场）。
 - 旧插件 `dsh-elysia-forge` 与新插件不要同时启用（端口冲突）；本仓库不再包含旧插件的代码或演示数据。
+- 角色行为蒸馏只读取可分卷的对话 Markdown（与分卷全读同一来源）；试跑只精读前 N 卷，结果与导出都带「部分试跑」标记（`meta.partial=true`），不能当作全量结论。场景覆盖 / 引文核验是按 `[场景 Sxxxx]` 编号和引文匹配做的自动核对，不代表每条规则的语义都正确；「编辑 JSON」保存会重新归一化并按当前证据重算统计，保存前自动快照旧结果，但不会重新调用模型。蒸馏结果与四区块资料提炼分开存放，互不覆盖。
 - 仅在本机 `127.0.0.1` 提供服务；POST 需要 `x-courtyard-forge` 头。
 
 ## 许可证

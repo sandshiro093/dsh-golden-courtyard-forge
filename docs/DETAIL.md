@@ -64,13 +64,14 @@ dsh-golden-courtyard-forge/
 | `results.json` | 各区块当前结果 + 版本历史 + 运行历史 |
 | `runs/<runId>/` | 每次提炼的 `status.json`、`meta.json`、各区块中间 Markdown |
 | `exports/<runId>/` | 该次导出的所有文件与 `manifest.json`（手动导出用 `manual-YYYYMMDD-HHMMSS`） |
+| `distill/` | 角色行为蒸馏（v1.8.0）：`result.json`、`evidence.json`、`last_job.json`、`runs/<runId>/`（`meta.json` / `status.json` / `raw/` / `notes/` / `merge.json` / `draft.json` / `audit.json`）、`exports/<runId>/`（8 个文件 + `manifest.json`）、`versions/`（手动编辑前快照） |
 
 ## HTTP API（工作台使用；POST 需要头 `x-courtyard-forge: 1` 且同源）
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
 | GET | `/api/ping` | 存活与版本文案 |
-| GET | `/api/state` | 全量视图：`detectMode`、`detectModes`、`spec`（整理说明全文）、检测结果（含 `detection.fileList`、`kind`、`ready`）、摘要、设置、区块、默认值、统计、chunks、results/versions、runHistory、job、webUrl、**exportHistory**（全部历史导出记录，v1.4.0） |
+| GET | `/api/state` | 全量视图：`detectMode`、`detectModes`、`spec`（整理说明全文）、检测结果（含 `detection.fileList`、`kind`、`ready`）、摘要、设置、区块、默认值、统计、chunks、results/versions、runHistory、job、webUrl、**exportHistory**（全部历史导出记录，v1.4.0）、**distill**（v1.8.0 角色行为蒸馏摘要：`available / scenes / totalChars / mdDir / targetChar / targetAliases / targetMatched / volumesCount / volumes / maxVolumeChars / config / route / hasResult / result / job`） |
 | GET | `/api/spec` · `/api/spec.md` | 「数据集整理说明.md」全文（JSON `{filename,markdown}` / 纯 Markdown） |
 | GET | `/api/models?force=1` | 模型目录（`ctx.llm`） |
 | GET | `/api/output?run=&file=` 或 `?dir=&file=` | 按导出清单读取文件内容（默认目录按 `runId` 找 `exports/<runId>/`；自定义目录传 `dir`，只允许已登记在历史导出记录里的目录） |
@@ -94,6 +95,14 @@ dsh-golden-courtyard-forge/
 | POST | `/api/export` `{formats?, outDir?}` | 按所选格式导出（`formats` 可传 `all` 或五格式数组/逗号串；缺省沿用 `state.exportFormats`；无 runId 时自动建手动批次）。`outDir` 给出且非空 → 直接导出到该文件夹（绝对或相对工作区；会创建目录）；空字符串 → 默认 `exports/<runId>/`；省略 → 沿用 `state.settings.exportDir` |
 | POST | `/api/mkdir` `{parent, name}` | 在 `parent` 下新建文件夹 `name`（只允许单层名字、拒绝 `..` / 分隔符），返回 `{ok, path}` |
 | POST | `/api/reveal` `{runId?}` 或 `{dir?}` | 在系统文件管理器中打开导出目录；`runId` 为空或 `*` 打开 `exports/` 总目录；`dir` 为历史记录中登记的自定义目录路径。只允许已登记（存在 `manifest.json`）的目录 |
+| GET | `/api/distill/result` | **v1.8.0**：读取当前角色行为蒸馏结果 `{ok, result, updatedAt, config}`；无结果返回 `{ok:false,error}`。`result.schema='courtyard.distill.v1'`，含 `core`（`oneLine / essence / values / motivations / fears / tensions / stages` 等）、`rules[]`（`id / priority S\|A\|B / category / title / situation / do / dont / why / boundary / evidence / source` 等）、`voice[]`、`states[]`、`relationships[]`、`oocRisks[]`、`auditNotes[]`、`stats`、`meta`。 |
+| GET | `/api/distill/prompt?variant=full\|core` | **v1.8.0**：编译角色扮演系统提示词，返回 `{ok, variant, text, chars}`；`full` 含完整行为规则与口吻样例（试跑实测 7554 字），`core` 为精简版（4638 字）。 |
+| POST | `/api/distill` `{provider?, model?, reasoningEffort?, maxVolumeChars?, focus?, auditPass?, limitVolumes?, outDir?, targetChar?, confirm?}` | **v1.8.0**：启动角色行为蒸馏（后台异步，返回 `{ok, runId, job, outDir, estimatedCalls}`）。读取当前数据集可分卷对话 Markdown（缺失时自动整理）；按当前 `targetChar` + 已保存别名匹配场景，按 `maxVolumeChars`（6000–200000，默认 48000）切卷；`limitVolumes:N` 只精读前 N 卷（结果标记 `meta.partial=true` 并给出试跑警告）；每卷精读 → 归并 → `auditPass !== false` 时独立审计 → 写入 `distill/result.json` / `evidence.json` 并自动导出 8 文件 + manifest。预计调用数 = 实际卷数 + 1 归并 + 1 审计，>24 且未 `confirm:true` 返回 `{ok:false,needConfirm:true,estimatedCalls,error}`；若已有四区块提炼任务运行或已有蒸馏任务运行会拒绝。与四区块结果互不覆盖。 |
+| POST | `/api/distill/config` | **v1.8.0**：保存蒸馏参数（`provider / model / reasoningEffort / maxVolumeChars / focus / auditPass`，也可放在 `distillConfig` 对象里），返回 `{ok, distillConfig, state}`；`model` 留空表示沿用 ④ 运行页模型。 |
+| POST | `/api/distill/save` `{result}` | **v1.8.0**：保存手动编辑的蒸馏 JSON。先归一化并按当前 `evidence.json` 重算统计（场景总数等沿用旧值），保存前把旧结果快照到 `distill/versions/`；`meta.manualEdit=true`、`meta.editedAt`。返回 `{ok, result, updatedAt, state}`；运行中拒绝保存。 |
+| POST | `/api/distill/export` `{outDir?}` | **v1.8.0**：把当前蒸馏结果重新导出为 8 个文件 + `manifest.json`（不传 `outDir` 沿用 `result.meta.exportDir`，否则用默认 `distill/exports/<runId>/`）。返回 `{ok, outDir, files, manifest, state}`；运行中拒绝。 |
+| POST | `/api/distill/reveal` `{outDir?}` | **v1.8.0**：在系统文件管理器中打开蒸馏导出目录（仅允许当前结果记录目录或 `distill/` 下的目录）。 |
+| POST | `/api/distill/cancel` | **v1.8.0**：请求停止正在运行的蒸馏（当前模型调用结束后生效）；返回 `{ok, cancelled, message, state}`。 |
 
 安全：独立端口只监听 `127.0.0.1`；会校验 `Host`（仅 loopback）与 `Origin`（无 Origin 或同源 / loopback 放行）；所有 POST 必须带 `x-courtyard-forge` 头，避免浏览器跨站表单误触发。DSH 前缀路由走 DSH 自身鉴权。
 
@@ -102,17 +111,18 @@ dsh-golden-courtyard-forge/
 `courtyard_forge`（Host 注册，供 agent 调用）：
 
 ```json
-{ "action": "status | scan | organize | organize-volume | import | extract | fast | volume | export | cancel | models | clear-corpus | spec | set-mode",
+{ "action": "status | scan | organize | organize-volume | import | extract | fast | volume | distill | distill-cancel | export | cancel | models | clear-corpus | spec | set-mode",
   "mode": "可选：loose（散装目录）| structured（规范目录）；给出时同时切换当前识别模式",
   "dir": "可选，相对 workspaceDir 或绝对路径",
   "formats": ["md","worldbook","card","full","evidence"]（或 "all"；md = 4 份分区独立文件）,
   "outDir": "可选：导出到该文件夹（空字符串 = 默认 exports/<runId>/）",
   "blocks": ["profile","dialogue","story","depth"],
   "model": "可选（模型 id）", "provider": "可选", "reasoningEffort": "可选（auto|off|minimal|low|medium|high|xhigh|max）",
-  "restart": false, "confirm": false }
+  "restart": false, "confirm": false,
+  "focus": "distill 可选：额外关注点", "maxVolumeChars": 48000, "limitVolumes": 0 }
 ```
 
-用 `workspaceDir` 定位默认工作区；`status` 返回摘要、设置、chunk 数、job、最近导出等。`spec` 返回整理说明全文（可直接发给别人或其他模型照着整理）；`set-mode` 切换识别模式并重新识别。`organize-volume` = 把当前数据集自动整理成可分卷全读的对话 Markdown（输出 `courtyard_forge/volume_ready/`，不改原文件；`volume` / `fast` 开始前缺少 Markdown 时也会自动执行）。`extract` = 分块全量（不推荐，成千上万次调用）；`fast` = 取样提取（极速，每区块 1 次）；`volume` = 分卷全读（推荐，每区块按卷数 + 1 次归并）。运行页默认方式存于 `state.settings.runMode`（`volume` / `fast` / `extract`）。
+用 `workspaceDir` 定位默认工作区；`status` 返回摘要、设置、chunk 数、job、最近导出等。`spec` 返回整理说明全文（可直接发给别人或其他模型照着整理）；`set-mode` 切换识别模式并重新识别。`organize-volume` = 把当前数据集自动整理成可分卷全读的对话 Markdown（输出 `courtyard_forge/volume_ready/`，不改原文件；`volume` / `fast` 开始前缺少 Markdown 时也会自动执行）。`extract` = 分块全量（不推荐，成千上万次调用）；`fast` = 取样提取（极速，每区块 1 次）；`volume` = 分卷全读（推荐，每区块按卷数 + 1 次归并）。运行页默认方式存于 `state.settings.runMode`（`volume` / `fast` / `extract`）。`distill` = 角色行为蒸馏（从原作对话逐卷提取可观察行为单元 → 归并角色内核与 S/A/B 行为约束集 → 可选独立审计 → 自动导出行为约束集、完整版 / 精简版角色扮演提示词与证据；可传 `focus / maxVolumeChars / limitVolumes / auditPass / outDir`，预计调用 >24 需 `confirm:true`）；`distill-cancel` = 停止正在运行的蒸馏。`distill` 与四区块提炼独立，不改 `results` / `results.json`。
 
 ## 配置项（`cordis.patch.yml`）
 
@@ -133,9 +143,12 @@ dsh-golden-courtyard-forge/
 - 单次模型调用的超时按 Pro 的默认值（evidence 180s、reduce 300s）。超大 `maxTokens`（如 ≥16000）时 DeepSeek 等 provider 可能直接报错，建议 6000–12000。
 - 模型目录里有些 provider 的模型条目很多（如 volink），`/api/models` 只是透传 `ctx.llm` 返回。
 - 其他称呼（别名）用于「角色匹配 + 提示词归属约束」，不会改写 `{{char}}` 占位符；别名来自用户确认（可点「🌐 联网联想其他称呼」获取候选后手动修改保存）。自动联想以 Fandom 社区 wiki 为主（保留信息栏里的真名 / 称号 / 形态 / 种族字段，并追查一个相关形态条目；Bing RSS 仅作缺页补充），网页只是线索且可能包含噪声，候选必须人工筛选；联想本身会调用一次模型（默认 low 档）。网络不可用或不走代理时不阻断手动填写。昔涟实测：候选 12 个 → 保存 `德谬歌 / 迷迷 / PhiLia093` → 命中场景从 233 增至 415 / 542。
+- 角色行为蒸馏（v1.8.0）只读取可分卷对话 Markdown（与分卷全读同一来源）；试跑只精读前 N 卷，`meta.partial=true`，页面与导出报告都会标明「部分试跑」，不能当作全量结论。场景覆盖与引文核验是基于 `[场景 Sxxxx]` 编号 / 引文匹配的自动统计，不代表每条规则在语义上正确；模型仍可能归纳过度或把推断写成原文明示（行为单元有 `explicit / inferred` 标记，归并稿的规则有来源标记）。手动编辑保存会归一化并重算统计，但不会重新调用模型；运行中不能保存或导出。蒸馏结果是独立的「行为约束集 / 角色扮演提示词」，不是对四区块资料结果的替换。
 - 独立端口的页面与 DSH 面板 iframe 共享同一份引擎状态（同一 host 进程）。
 
 ## 版本（最新在上）
+
+- 1.8.0 — 2027-01-02：新增「⑦ 角色行为蒸馏」——从原作对话提炼可执行行为规律与角色扮演提示词，独立于四区块资料提炼。`lib/distill.js`（新，纯函数）：`DISTILL_SCHEMA='courtyard.distill.v1'`、`DISTILL_TUNING`（`maxVolumeChars:48000`、`maxUnitsPerVolume:6`、`maxRules:36`、`noteMaxTokens:8000`、`mergeMaxTokens:16000`、`auditMaxTokens:16000`）、`DISTILL_CATEGORIES`、`DISTILL_PRIORITIES`（S/A/B）、`normalizeVolumeNote`、`normalizeDistillDraft`、`cleanDistillResult`、`buildDistillVolumePrompt`（逐场精读 + 别名归属 + `[场景 Sxxxx]` 证据 + JSON schema + focus）、`buildDistillMergePrompt`（笔记 → 核心画像 + 规则）、`buildDistillAuditPrompt`（对照证据审计）、`quoteMatchesScene`、`distillStats`（规则数 / S·A·B / 有证据规则数 / 证据场景 / 场景覆盖 / 引文核验率 / 行为单元明示与推断数等）、`compileDistillRulesMarkdown`、`compileDistillPrompt({variant:'full'|'core'})`、`renderBehaviorUnitsJsonl`、`renderDistillReport`。`lib/engine.js`：`VERSION='1.8.0'`；`normalizeDistillConfig`；`distillRoot = <home>/distill`；`publicDistillJob` / `readDistillResult` / `distillSummary` 并下发 `state.distill`；`writeDistillStatus`、`archiveDistillResult`、`buildDistillExportFiles`、`exportDistillArtifacts`（8 文件 + manifest，schema `courtyard.distill.export.v1`）；`apiDistillConfig` / `apiDistillResult` / `apiDistillPrompt` / `apiDistillSave` / `apiDistillExport` / `apiDistillReveal` / `apiDistillCancel`；`startDistill(payload)` 复用 `volumePlanFor` / `buildVolumes` / `callLLMWithRetry`，按实际卷数估算调用数（卷数 + 1 归并 + 审计），超过 24 需 confirm；逐卷精读 → 归并 → 可选独立审计 → 写 `result.json` / `evidence.json` 并自动导出；任务运行中与四区块任务互斥，页面轮询只读。`app/index.html` 新增「⑦ 蒸馏」页签，`app/app.js` 新增 `viewDistill` / `bindDistill` / `loadDistillResult` / 轮询刷新与编辑保存导出事件，`app/app.css` 新增蒸馏样式。`tests/distill.test.mjs` **35 passed**、`tests/distill_engine.test.mjs` **12 passed**（假模型端到端 + 导出 + 手动保存 + prompt API + 工具 schema）、`tests/smoke.mjs` **94 passed**；CI 新增两套蒸馏测试。真实试跑 run `20270102_122711_dst_5157`（爱莉希雅，`zai/glm-5.4`，推理 low，1/20 卷 52 场 47260 字符）：3/3 次调用、95 秒、17 条规则（S 5 / A 9 / B 3）、6 条行为单元（明示 4 / 推断 2）、6 条口吻样例、引文核验 19/20、`meta.partial=true`；无头 Chrome 验证 ⑦ 页签 → 试跑 → 结果渲染 → 编辑 JSON 保存 → 导出 8 文件 + manifest 全通过。
 
 - 1.7.0 — 2026-12-27：新增「🌐 角色其他称呼 / 别名联想」并记入提示词、抽样与结果来源。`lib/util.js`：新增 `normalizeAliasList(target, names)`（去引号/去空白、排除与 target 相同项、忽略大小写去重、最多 12 个 × 12 字）、`parseAliasSuggestion(text)`（从模型返回中解析 JSON 字符串数组或 `{"aliases":[...]}`）、`targetFocusText(targetChar, targetAliases)`；`targetStatsFor(scene, target, aliases)` 把别名说话人的台词计入目标角色并统计别名提及。`lib/fast.js`：`pickFastScenes(scenes, kind, budget, target, aliases)`、`buildFastPrompt(block, scenes, opts)` 的 `targetAliases`、`partnerFor` 均计入别名（`fd.aliases`、`fd.matched`、`fastInfo.aliases`）；`fd.matched` 是目标本名或任一别名出现在场景中的场景数。`lib/pro.js`：`blockPrompt` / `auditPrompt` 的 opts 增加 `targetAliases`，注入「同一角色的其他称呼 / 别名：……（与本名视为同一角色，统一归属到本名，不要当作无关他人）」规则。`lib/volume.js`：`volumePlanFor(datasetDir, targetChar, aliases)` / `buildVolumes` 按别名重算命中；`buildVolumeNotePrompt` / `buildSupplementPrompt` / `buildMergePrompt` 支持 `targetAliases` 并把别名命中 / 归属写入提示词；`scenesForBlock` 等沿用 plan 的 matched 场景。`lib/engine.js`：`VERSION='1.7.0'`；默认 `state.aliasMap={}`、`state.settings.targetAliases` 经 `aliasesFor` 归一化；`setAliases` / `aliasesFor`；`apiConfig` 支持 `targetAliases`/`aliases`；`stateView` 下发 `aliasMap`、`settings.targetAliases`，`volumeInfo` / `fastInfo` 带 `targetAliases` 与 `targetMatched`（含别名）；`apiGenerateAliases`（见 API 表）联网联想，包含 Fandom wiki 检索与信息栏字段抽取（`cleanWikiText` / `infoboxCues` / `webSearchAliasCues`）、Bing RSS 兜底、系统代理探测 + undici `ProxyAgent` 抓取（`detectWebProxy` / `webFetchImpl` / `webFetch`）、本地场景线索、模型 JSON 解析与 `cuesOnly` 调试；`apiHandler` 注册 `POST /api/aliases/generate`；`startExtraction` / `startVolumeExtraction` / `startFastExtraction` 统一读取 `aliasesFor(st, targetChar)`，把 `targetAliases` 传入全部提示词、启动日志（「提炼对象：本名（其他称呼：…）」）与 run meta。`app/app.js`：④ 运行页目标卡新增 `#fTargetAliases` 输入框、`#bGenAliases`（联网联想）、`#bSaveAliases` 保存按钮、`#aliasesHint` 提示；别名草稿保存在 `aliasDraft`、未保存不生效；`bSaveTarget` 与 `bSaveAliases` 保存 `targetChar` + 别名（逗号 / 顿号 / 分号 / 换行分隔）；`bGenAliases` 调用 `/api/aliases/generate` 后填入输入框供人工修改；`sig(state)` 纳入 `targetAliases` 变化；1.6.9 的 `restart` 能力不变。`tests/smoke.mjs` 新增 11 条别名断言（规范化 / 解析 / 统计 / 抽样 / 四类提示词 / 引擎保存、更新、持久化、清除），共 **94 passed / 0 failed**。已核对：live 四区块与仓库 `DEFAULT_BLOCKS` 完全一致（1.6.9 已把用户当前区块设为默认，本次无需再改 `pro.js` 的默认值）。
 - 1.6.9 — 2026-12-27：新增「重新开始（覆盖已有结果，从头开始）」。`lib/engine.js` 新增 `clearResultsForRestart(blocks, modeLabel)`：启动新任务前对所选区块的旧结果调用 `saveVersion(id, '重新开始（分卷全读|极速提取|全量提取）前自动保存')`，再删除 `rstore.results[id]` / `rstore.provenance[id]` 并写回 `results.json`（返回清空的旧结果数量 `cleared`）。`startExtraction` / `startVolumeExtraction` / `startFastExtraction` 读取 `payload.restart === true`：有 `blocks` 时只选这些，否则选全部启用区块；不触发 `needRerun`；估算 >24 仍要 `confirm`；确认后才清空并记录日志「重新开始：已把 N 个区块的旧结果存入版本历史，清空当前结果后从头提炼（不跳过任何区块）」；`POST /api/extract|fast|volume` 与工具 `extract|fast|volume` 已透传 `restart`，toolDef 增加 `restart` 布尔参数。`app/app.js` ④ 运行页新增 `#bRestart` 按钮「↻ 重新开始（覆盖已有结果，从头开始）」：`bindRun` 内点击后 `confirm`，调用 `collectRunCfg` 保存参数 → POST 对应 `path` 带 `{restart:true}`；运行中按钮禁用；`tests/smoke.mjs` 新增 4 条断言共 83 passed / 0 failed。`package.json` / `VERSION='1.6.9'`。同时把用户当前 ③ 区块页内容同步进 `lib/pro.js` 的 `DEFAULT_BLOCKS`（`profile` 第 5、6 条改为「角色核心…」「角色美学…」），成为全新安装与「恢复默认区块」的默认。

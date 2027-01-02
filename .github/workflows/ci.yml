@@ -21,3 +21,7 @@ jobs:
           for f in lib/*.js tests/*.mjs; do node --check "$f"; done
       - name: Smoke test (no dataset, no LLM)
         run: node tests/smoke.mjs
+      - name: Behavioral distillation unit tests
+        run: node tests/distill.test.mjs
+      - name: Behavioral distillation engine test (fake model)
+        run: node tests/distill_engine.test.mjs
